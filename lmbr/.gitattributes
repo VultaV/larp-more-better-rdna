@@ -1,0 +1,6 @@
+# Replay the source delta against the exact Git blobs, including on Windows.
+* -text
+# A one-space context line is a blank line in a unified diff.
+*.patch whitespace=-blank-at-eol
+# The upstream license notice uses CRLF. Preserve the publisher’s bytes.
+packaging/frontier-launcher/THIRD-PARTY.txt whitespace=cr-at-eol
