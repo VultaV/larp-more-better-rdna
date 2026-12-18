@@ -12,3 +12,9 @@ The complete source tree remains the base, including the renderer, CPU translati
 * The Windows/adapter/driver-specific PSO identity stays intact. The upstream automatic placed-RT policy stays on its original eligible adapters. No NVIDIA library, driver profile or frame generator is forced on Radeon.
 
 Leave both switches unset to retain upstream TLAS and shader behavior. Keep the default launch profile, save, shader cache, and executable separate. The old 261 live reflection reset and the 265, 266 and 269 experiments are excluded.
+
+## Trial 271 · First boot on a private profile
+
+Adapt the previously tested local QA components from the 0.6.3 development line (98cf286, 59ded47, a448105, 8634b0a and 2b319a0). The explicit player gate is limited to the existing scripted input, manual frame captures, optional per-present observations and clean primary-window close. No automated driving, material replacements or live RT setting changes are part of this trial.
+
+The optional `JJAM_RDNA_DISPLAY` probe records the HRESULTs and raw swap-chain counters. It makes no request to generate a frame. A returned count, a render timestamp and a submitted Present call describe different stages. A successful start requires a recognized adapter, an interactive menu, a visible outdoor scene and continued rendering. It establishes no frame-rate result.

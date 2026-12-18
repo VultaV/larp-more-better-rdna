@@ -23,11 +23,218 @@ index 825c1377bd5001a26193bc902ca48f66f9e2ea96..7949b732bac01a1873a3ec2107523c84
      let running = std::env::current_exe().ok();
      let exe = running
          .as_deref()
+diff --git a/crates/larp-gpu/src/capture.rs b/crates/larp-gpu/src/capture.rs
+index 2f0a257e7eaaa5d53765e7db23af8bc13a06fd23..c9f17f284f247d4cc83d4f5a94793c62c2a6c435 100644
+--- a/crates/larp-gpu/src/capture.rs
++++ b/crates/larp-gpu/src/capture.rs
+@@ -21,6 +21,9 @@ pub(crate) fn folder() -> Option<&'static PathBuf> {
+ 
+ /// The frame asked for on demand ([`listed`]), `u64::MAX` for none.
+ static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
++// Only the explicitly requested frame is kept at full size. Scheduled captures
++// and PLAYER reference frames keep the original footprint and sampling grid.
++static FULL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+ 
+ /// Whether `frame` is one asked for on demand: the frame of [`NOW`] and,
+ /// with `LARP_CAPTURE_FRAMES=<n>`, the `n - 1` after it. For an event
+@@ -93,11 +96,17 @@ pub(crate) fn listed(n: u64) -> bool {
+     use std::sync::atomic::Ordering::Relaxed;
+     if CHECKED.swap(n, Relaxed) != n
+         && let Some(f) = folder()
+-        && std::fs::remove_file(f.join("now")).is_ok()
+     {
+-        NOW.store(n + 2, Relaxed);
++        static NATIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        let enabled = *NATIVE.get_or_init(|| std::env::var("JJAM_RDNA_FULLRES").as_deref() == Ok("1"));
++        if enabled && std::fs::remove_file(f.join("now-full")).is_ok() {
++            FULL.store(n + 2, Relaxed);
++            NOW.store(n + 2, Relaxed);
++        } else if std::fs::remove_file(f.join("now")).is_ok() {
++            NOW.store(n + 2, Relaxed);
++        }
+     }
+-    let on_demand = on_demand(n);
++    let on_demand = on_demand(n) || FULL.load(Relaxed) == n;
+     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
+     let after = n.wrapping_sub(first);
+     named || on_demand || first != u64::MAX && [2, 6, 30, 80].contains(&after)
+@@ -253,28 +262,52 @@ pub(crate) fn wanted(n: u64) -> bool {
+     });
+     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
+     let in_world = world_on() && first != u64::MAX && n > first && (n - first).is_multiple_of(every);
+-    folder().is_some() && (n.is_power_of_two() || listed(n) || before_world || in_world)
++    if folder().is_none() {
++        return false;
++    }
++    static MANUAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let manual = *MANUAL.get_or_init(|| {
++        let enabled = std::env::var("JJAM_RDNA_MANUAL_SHOTS").as_deref() == Ok("1")
++            && larp_shader::emit::host_is_amd();
++        if enabled {
++            tracing::info!("RDNA periodic power-of-two readbacks disabled");
++        }
++        enabled
++    });
++    // Always poll listed(): a request can arrive at a power of two too.
++    rdna_readback(n, manual, listed(n), before_world || in_world)
++}
++
++fn rdna_readback(n: u64, manual: bool, listed: bool, world: bool) -> bool {
++    listed || world || (!manual && n.is_power_of_two())
++}
++
++#[cfg(test)]
++#[test]
++fn rdna_timing_keeps_explicit_shots_and_drops_only_periodic_ones() {
++    assert!(rdna_readback(2048, false, false, false));
++    assert!(!rdna_readback(2048, true, false, false));
++    assert!(rdna_readback(2048, true, true, false));
++    assert!(rdna_readback(2049, true, false, true));
++    assert!(!rdna_readback(2049, false, false, false));
+ }
+ 
+ /// Saves 8-bit RGBA or BGRA rows (`pitch` bytes apart) as frame `n`.
+ pub(crate) fn save(n: u64, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
+-    save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows);
++    let native = FULL.load(std::sync::atomic::Ordering::Relaxed) == n;
++    save_as(&format!("frame-{n}"), width, height, pitch, bgra, rows, native);
+ }
+ 
+-/// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size. The rows
+-/// are taken here; the picture is compressed and written by a thread of
+-/// its own (on the submitting thread that was 18% of its time with every
+-/// 8th frame saved: a run's profile).
+-fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
+-    let Some(folder) = folder() else { return };
+-    let (w, h) = ((width / 2).max(1), (height / 2).max(1));
+-    // Filter byte 0 per row, then RGB of every other pixel of every other row.
++fn capture_rows(width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8], native: bool) -> (u32, u32, Vec<u8>) {
++    let stride = if native { 1 } else { 2 };
++    let (w, h) = ((width / stride).max(1), (height / stride).max(1));
++    let step = stride as usize;
+     let mut raw = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
+     for y in 0..h as usize {
+         raw.push(0);
+-        let row = &rows[(2 * y).min(height as usize - 1) * pitch..];
++        let row = &rows[(step * y).min(height as usize - 1) * pitch..];
+         for x in 0..w as usize {
+-            let p = &row[(2 * x).min(width as usize - 1) * 4..][..3];
++            let p = &row[(step * x).min(width as usize - 1) * 4..][..3];
+             if bgra {
+                 raw.extend([p[2], p[1], p[0]]);
+             } else {
+@@ -282,6 +315,25 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows:
+             }
+         }
+     }
++    (w, h, raw)
++}
++
++#[test]
++fn rdna_capture_preserves_single_pixel_edges_and_padded_pitch() {
++    let rows = [
++        1,2,3,255, 4,5,6,255, 7,8,9,255, 0,0,0,0,
++        10,11,12,255, 13,14,15,255, 16,17,18,255, 0,0,0,0,
++    ];
++    assert_eq!(capture_rows(3, 2, 16, false, &rows, false), (1, 1, vec![0,1,2,3]));
++    assert_eq!(capture_rows(3, 2, 16, true, &rows, true),
++        (3, 2, vec![0,3,2,1,6,5,4,9,8,7, 0,12,11,10,15,14,13,18,17,16]));
++    assert_eq!(capture_rows(1, 1, 16, true, &rows, false), (1, 1, vec![0,3,2,1]));
++}
++
++/// Copy the rows here and leave the compression to the capture thread.
++fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8], native: bool) {
++    let Some(folder) = folder() else { return };
++    let (w, h, raw) = capture_rows(width, height, pitch, bgra, rows, native);
+     let path = folder.join(format!("{name}.png"));
+     let write = move || {
+         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+@@ -1447,7 +1499,7 @@ fn dump_one(
+                 "frame-{frame}-{i:02}-{resource:?}-{}x{}-f{}",
+                 d.Width, d.Height, d.Format.0
+             );
+-            save_as(&name, f.Width, f.Height, f.Width as usize * 4, false, &rgba);
++            save_as(&name, f.Width, f.Height, f.Width as usize * 4, false, &rgba, false);
+         } else {
+             tracing::debug!(format = f.Format.0, ?resource, "capture: a target not dumped, for its format");
+         }
+diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
+index 6be6839210b2b20ddc66c4d5980f44fd4b6fee4d..e80a8cc2d74c43b64aed86d6c0e59fd47f1e0230 100644
+--- a/crates/larp-gpu/src/draw.rs
++++ b/crates/larp-gpu/src/draw.rs
+@@ -7463,6 +7463,7 @@ impl State {
+         if gather.after {
+             crate::barriers::sync_wait(list);
+         }
++        crate::rdna_trace::compute(false, || p.stages.first().map(|s| s.shader.hash.as_str()));
+         #[cfg(feature = "diagnostics")]
+         crate::passrec::after(list, recorded);
+         #[cfg(feature = "diagnostics")]
+@@ -11820,6 +11821,9 @@ impl State {
+         if gather.after {
+             crate::barriers::sync_wait(list);
+         }
++        if kind == DISPATCH {
++            crate::rdna_trace::compute(true, || p.stages.first().map(|s| s.shader.hash.as_str()));
++        }
+         #[cfg(feature = "diagnostics")]
+         crate::passrec::after(list, recorded);
+         #[cfg(feature = "diagnostics")]
+diff --git a/crates/larp-gpu/src/fsr.rs b/crates/larp-gpu/src/fsr.rs
+index f574cb7bca77b8199b517f953daf0eb0d9320555..35d433a6b0b05f38bd000d0a8ad03ee9045bfb61 100644
+--- a/crates/larp-gpu/src/fsr.rs
++++ b/crates/larp-gpu/src/fsr.rs
+@@ -494,6 +494,7 @@ fn prepare_dispatch_resources<T>(
+ 
+ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_list: This) -> u32 {
+     let _zone = larp_tracy::zone!("upscaler: FSR dispatch");
++    let sr = crate::rdna_sr::Call::begin("sr_in");
+     // SAFETY: the title's description of this type.
+     let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
+     let mut code = ffx::ERROR;
+@@ -558,8 +559,11 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
+             result = Some(context.record(title.reset != 0, |handle, reset| {
+                 d.reset = u8::from(reset);
++                sr.mark("api_in");
+                 // SAFETY: the runtime's context, an open host list and live host resources.
+-                list.foreign(|| unsafe { (api.dispatch)(handle, &d.header) })
++                let status = list.foreign(|| unsafe { (api.dispatch)(handle, &d.header) });
++                sr.mark("api_out");
++                status
+             }));
+         } else {
+             runtime.missed();
+@@ -593,6 +597,8 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+         }
+         EVALUATED.fetch_add(1, Relaxed);
+         code = ffx::OK;
++        crate::rdna_trace::fsr_ok(title.render, title.upscale);
++        sr.mark("sr_ok");
+         // The frame's depth, motion vectors and camera, for the frame
+         // generated at its present.
+         crate::dlssfg::dispatched(
+@@ -622,6 +628,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
+         crate::dlssfg::missed_upscale(None);
+         SKIPPED.fetch_add(1, Relaxed);
+     }
++    sr.mark(if code == ffx::OK { "sr_out" } else { "sr_failed" });
+     code
+ }
+ 
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 90ea4374f2c476ec02828c8ce0d89dccbcec2add..33bee4d1e067b20b4859487a54831c6a4ccba5a9 100644
+index 90ea4374f2c476ec02828c8ce0d89dccbcec2add..93d5019fd3f577c64180324dcb88ad7a36a3820e 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
-@@ -2873,6 +2873,14 @@ fn create() -> windows::core::Result<Host> {
+@@ -8,6 +8,7 @@
+ 
+ mod cardwait;
+ mod completion_reaper;
++mod rdna_display;
+ #[cfg(test)]
+ mod offlock_prep_tests;
+ pub(crate) mod sendprep;
+@@ -2873,6 +2874,14 @@ fn create() -> windows::core::Result<Host> {
          // AMD GPUs have native -0 < +0 `v_max_f32`/`v_min_f32` and exact RTZ `legacyF32ToF16`.
          let is_amd = vendor_id == Some(AMD_VENDOR_ID);
          larp_shader::emit::set_host_amd(is_amd);
@@ -42,7 +249,110 @@ index 90ea4374f2c476ec02828c8ce0d89dccbcec2add..33bee4d1e067b20b4859487a54831c6a
          if is_amd {
              tracing::info!(
                  bvh_fences = larp_shader::emit::bvh_fences_enabled(),
-@@ -23591,6 +23599,52 @@ pub fn probe_primary_gpu() -> Option<(String, u32, Option<u64>)> {
+@@ -20763,6 +20772,7 @@ type PresentPlane<'a> = (&'a crate::resource::HostTexture, DXGI_FORMAT, u32, u32
+ 
+ struct Presenter {
+     swap_chain: IDXGISwapChain3,
++    rdna_display: Option<rdna_display::Probe>,
+     /// Dedicated present queue bound to THIS swap chain instance (`None` when
+     /// owned by `GRAPHICS` or a Streamline / Skodar / XeSS proxy).
+     present_queue: Option<std::sync::Arc<crate::present_queue::PresentQueue>>,
+@@ -20979,6 +20989,7 @@ impl Meter {
+             0
+         };
+         larp_core::flight::on_present_end(now, frame_draws, pso_delta, rt_delta, fg_state);
++        crate::rdna_trace::present(now, interval_us, frame_draws, pso_delta);
+         {
+             static PREV_SUB_GPU_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+             static PREV_CARD_IDLE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+@@ -23177,7 +23188,7 @@ impl Host {
+                     });
+                     if copied {
+                         larp_core::flight::note_present_call();
+-                        let hr = turn.present_swap_chain(|| p.swap_chain.Present(sync_interval, flags));
++                        let hr = turn.present_swap_chain(|| crate::rdna_sr::present(|| p.swap_chain.Present(sync_interval, flags)));
+                         presented(hr);
+                         turn.presented();
+                     } else {
+@@ -23186,7 +23197,7 @@ impl Host {
+                     }
+                 } else {
+                     larp_core::flight::note_present_call();
+-                    let hr = self.with_present(|| p.swap_chain.Present(sync_interval, flags));
++                    let hr = self.with_present(|| crate::rdna_sr::present(|| p.swap_chain.Present(sync_interval, flags)));
+                     presented(hr);
+                 }
+                 crate::overlay::ingame::plain_presented(streamline, xefg);
+@@ -23200,6 +23211,9 @@ impl Host {
+             });
+             drain_flips(&p.swap_chain, held);
+             p.meter.frame(p.hwnd);
++            if let Some(probe) = &mut p.rdna_display {
++                probe.sample(&p.swap_chain);
++            }
+             #[cfg(feature = "diagnostics")]
+             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
+             #[cfg(not(feature = "diagnostics"))]
+@@ -23381,6 +23395,7 @@ impl Host {
+             );
+             self.log_video_memory("right after the swap chain is made");
+             Ok(Presenter {
++                rdna_display: rdna_display::Probe::create(),
+                 swap_chain,
+                 present_queue,
+                 width,
+@@ -23468,6 +23483,50 @@ fn title_window() -> Option<HWND> {
+     found
+ }
+ 
++// A direct WM_CLOSE (e.g. CloseMainWindow) does not go through SC_CLOSE.
++// Destroying the live HWND first can rebuild the provider's swap chain
++// while work referring to its previous buffers is still in flight.
++static RDNA_CLOSE: OnceLock<fn()> = OnceLock::new();
++
++/// Register the same suspend/quit path used for Alt+F4.
++pub fn on_rdna_close(close: fn()) {
++    let _ = RDNA_CLOSE.set(close);
++}
++
++fn rdna_owns_close(hwnd: usize, shown: usize, amd: bool, request: Option<&str>) -> bool {
++    hwnd != 0 && hwnd == shown && amd && request == Some("1")
++}
++
++/// Only called for WM_CLOSE on a host or title window. Leave startup,
++/// auxiliary windows and normal window replacement to their own procedures.
++pub fn rdna_primary_close(hwnd: usize) -> bool {
++    if !rdna_owns_close(
++        hwnd,
++        SHOWN_IN.load(Ordering::Acquire),
++        larp_shader::emit::host_is_amd(),
++        std::env::var("JJAM_RDNA_PRIMARY_CLOSE").ok().as_deref(),
++    ) {
++        return false;
++    }
++    if let Some(close) = RDNA_CLOSE.get() {
++        close();
++        return true;
++    }
++    false
++}
++
++#[cfg(test)]
++#[test]
++fn rdna_close_only_handles_the_shown_radeon_window_when_requested() {
++    assert!(rdna_owns_close(8, 8, true, Some("1")));
++    assert!(!rdna_owns_close(0, 0, true, Some("1")));
++    assert!(!rdna_owns_close(7, 8, true, Some("1")));
++    assert!(!rdna_owns_close(8, 0, true, Some("1")));
++    assert!(!rdna_owns_close(8, 8, false, Some("1")));
++    assert!(!rdna_owns_close(8, 8, true, Some("0")));
++    assert!(!rdna_owns_close(8, 8, true, None));
++}
++
+ /// The window the swap chain shows the picture in; 0 before there is one.
+ static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+ 
+@@ -23591,6 +23650,52 @@ pub fn probe_primary_gpu() -> Option<(String, u32, Option<u64>)> {
      best.map(|(name, vendor, umd, _)| (name, vendor, umd))
  }
  
@@ -95,7 +405,17 @@ index 90ea4374f2c476ec02828c8ce0d89dccbcec2add..33bee4d1e067b20b4859487a54831c6a
  pub(crate) fn presented(result: windows::core::HRESULT) {
      crate::progress::emit_window_ready_once();
      crate::overlay::perf::presented();
-@@ -26116,6 +26170,7 @@ impl MeterReport {
+@@ -24580,6 +24685,9 @@ extern "system" fn window_proc(
+     wparam: WPARAM,
+     lparam: LPARAM,
+ ) -> LRESULT {
++    if message == WM_CLOSE && rdna_primary_close(hwnd.0 as usize) {
++        return LRESULT(0);
++    }
+     if crate::reflex::note_pcl_ping_message(message) {
+         return LRESULT(0);
+     }
+@@ -26116,6 +26224,7 @@ impl MeterReport {
          }
          if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
              tracing::info!("{}", card_memory_line(groups));
@@ -104,10 +424,19 @@ index 90ea4374f2c476ec02828c8ce0d89dccbcec2add..33bee4d1e067b20b4859487a54831c6a
          crate::reflex::line();
          crate::cardzones::report();
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 6c081cbe16ffd510df993d5601c8b43ac399562f..aab97d405eb7dcd6199f145be5fc2df08d3e579c 100644
+index 6c081cbe16ffd510df993d5601c8b43ac399562f..8b45e53962179ab8ec498c8460a086d7a25eaece 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
-@@ -119,7 +119,7 @@ mod monitor;
+@@ -74,6 +74,8 @@ mod skodar;
+ pub mod ffx;
+ pub mod fsr;
+ mod fsrfg;
++mod rdna_sr;
++mod rdna_trace;
+ pub mod xess;
+ pub mod xefg;
+ mod mvfg;
+@@ -119,7 +121,7 @@ mod monitor;
  pub mod tonemap;
  pub(crate) mod hudless;
  mod host;
@@ -116,6 +445,14 @@ index 6c081cbe16ffd510df993d5601c8b43ac399562f..aab97d405eb7dcd6199f145be5fc2df0
  pub mod nvapi;
  mod indirect;
  pub mod list;
+@@ -148,6 +150,7 @@ pub mod root;
+ pub mod rootsize;
+ mod rt;
+ pub use host::{adapter_info, log_native_fence_wait_summary};
++pub use host::{on_rdna_close, rdna_primary_close};
+ pub mod sampler;
+ pub mod shader_cache;
+ pub mod shader_replace;
 diff --git a/crates/larp-gpu/src/rt.rs b/crates/larp-gpu/src/rt.rs
 index acdb11154370a967c8ef394e0e812756888b806c..12f10dec4eada68ec333c77bef1dc520ba0f1acd 100644
 --- a/crates/larp-gpu/src/rt.rs
@@ -248,6 +585,132 @@ index cd89d160aa46273afd6ea8d750e75a0b72cae50d..eddb2d7d58ab6010716499347d0619c0
          hash.update(&larp_shader::emit::host_float_bits().to_le_bytes());
          hash.update(&[
              u8::from(larp_shader::emit::mesh_f16_intrinsic_sram_enabled()),
+diff --git a/crates/larp-hle/src/modules/gameinput/script.rs b/crates/larp-hle/src/modules/gameinput/script.rs
+index 5374e59e317350dfffeb361aa47868db36afa961..f5c5377714d7841b1486d90e8b3215f4358830ca 100644
+--- a/crates/larp-hle/src/modules/gameinput/script.rs
++++ b/crates/larp-hle/src/modules/gameinput/script.rs
+@@ -25,6 +25,8 @@
+ use std::fmt;
+ use std::time::{Duration, Instant};
+ 
++mod player_gate;
++
+ use super::{
+     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
+     RIGHT_STICK, Source, UP, VIEW, X, Y,
+@@ -241,6 +243,7 @@ impl Source for LockedNeutralPad {
+ struct Scripted {
+     host: Box<dyn Source>,
+     isolated: bool,
++    player_gate: Option<player_gate::Gate>,
+     started: Option<Instant>,
+     /// Steps still to happen, in file order.
+     pending: Vec<Step>,
+@@ -269,6 +272,21 @@ impl Scripted {
+         if self.pending.is_empty() {
+             return;
+         }
++        if let Some(gate) = self.player_gate.as_mut() {
++            match gate.poll(now, larp_gpu::gameplay_ready()) {
++                player_gate::Action::Wait => return,
++                player_gate::Action::Cancel => {
++                    self.pending.clear();
++                    tracing::warn!("RDNA PLAYER cue cancelled, no input");
++                    return;
++                }
++                player_gate::Action::Accept => {
++                    self.player_gate = None;
++                    self.started = Some(now);
++                    tracing::info!(frame = larp_gpu::frame::current(), "RDNA PLAYER cue accepted");
++                }
++            }
++        }
+         let Some(started) = self.started.or_else(|| {
+             if !larp_gpu::gameplay_ready() {
+                 return None;
+@@ -464,7 +482,18 @@ pub(super) fn init_source(
+     };
+     match parse(&text) {
+         Ok(steps) => {
+-            let post_compile = anchor_post_compile(std::env::var("LARP_INPUT_SCRIPT_ANCHOR").ok().as_deref());
++            let anchor = std::env::var("LARP_INPUT_SCRIPT_ANCHOR").ok();
++            let post_compile = anchor_post_compile(anchor.as_deref());
++            let player_gate = if anchor.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("rdna_player")) {
++                let Some(gate) = player_gate::Gate::arm(&path, &steps) else {
++                    tracing::warn!("RDNA PLAYER requires a fresh script path and one timed A press");
++                    SCRIPT_ISOLATION_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
++                    return if bench_locked { Box::new(LockedNeutralPad) } else { make_host() };
++                };
++                Some(gate)
++            } else {
++                None
++            };
+             let isolated = bench_locked
+                 || parse_isolation(std::env::var("LARP_INPUT_SCRIPT_ISOLATE_HOST_PAD").ok().as_deref());
+             SCRIPT_ISOLATION_ACTIVE.store(isolated, std::sync::atomic::Ordering::Release);
+@@ -473,7 +502,7 @@ pub(super) fn init_source(
+             tracing::info!(
+                 path = %path.display(),
+                 steps = steps.len(),
+-                anchor = if post_compile { "post_compile" } else { "process_start" },
++                anchor = if player_gate.is_some() { "rdna_player" } else if post_compile { "post_compile" } else { "process_start" },
+                 isolated,
+                 process_age_s = format_args!("{:.1}", started.map_or(0.0, |s| s.elapsed().as_secs_f64())),
+                 "input script: played on pad slot 0, which is connected from now on"
+@@ -481,6 +510,7 @@ pub(super) fn init_source(
+             Box::new(Scripted {
+                 host: base,
+                 isolated,
++                player_gate,
+                 started,
+                 pending: steps,
+                 buttons: 0,
+@@ -520,6 +550,7 @@ mod tests {
+         Scripted {
+             host: Box::new(NoPad),
+             isolated: false,
++            player_gate: None,
+             started: Some(Instant::now()),
+             pending: parse(text).unwrap(),
+             buttons: 0,
+@@ -560,6 +591,7 @@ mod tests {
+         let mut s = Scripted {
+             host: Box::new(NoPad),
+             isolated: false,
++            player_gate: None,
+             started: None,
+             pending: parse("0s down A
+ ").unwrap(),
+@@ -600,6 +632,7 @@ mod tests {
+         let mut s = Scripted {
+             host: Box::new(PanicHost),
+             isolated: true,
++            player_gate: None,
+             started: Some(Instant::now() - Duration::from_secs(10)),
+             pending: parse("0s stick r 0.4 0\n1s stick r 0 0\n1s trigger l 0\n").unwrap(),
+             buttons: 0,
+diff --git a/crates/larp-hle/src/modules/lifecycle.rs b/crates/larp-hle/src/modules/lifecycle.rs
+index 20eb05be363cb19fc18a91b53febc60fc093d0b1..d5bef6e0bcc30b1eafa00741f40fb1aa69be054f 100644
+--- a/crates/larp-hle/src/modules/lifecycle.rs
++++ b/crates/larp-hle/src/modules/lifecycle.rs
+@@ -338,6 +338,9 @@ extern "system" fn window_proc(
+     wparam: WPARAM,
+     lparam: LPARAM,
+ ) -> LRESULT {
++    if message == wm::WM_CLOSE && larp_gpu::rdna_primary_close(hwnd as usize) {
++        return 0;
++    }
+     // A user close (close button, Alt+F4, window or taskbar menu); a
+     // console title never sees one, nor a WM_CLOSE from it.
+     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize {
+@@ -587,6 +590,7 @@ fn write_profile() {
+ 
+ pub(crate) fn module() -> HleModule {
+     larp_gpu::on_pgo_reset(reset_pgo_counters);
++    larp_gpu::on_rdna_close(|| end_title("primary WM_CLOSE", Box::new(|| {})));
+     HleModule {
+         name: "lifecycle",
+         dlls: &[
 diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
 index c17cba254763360016d62ad4da2ec0a13eff476b..476d3539ad19ae8bf7a1f4ac8a059794b7f56444 100644
 --- a/crates/larp-shader/src/emit/by_hash.rs
