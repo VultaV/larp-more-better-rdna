@@ -3,14 +3,14 @@
   "tag": "v0.7.0-experimental",
   "base": "862f596cfdfa64e048322106a8caba3ae2083d05",
   "baseTree": "693b2f17ba27d39ee86eeb916d29d540b3c4ea3e",
-  "source": "f47580feaa4bb71cb14de834f7c2d48545d384cf",
-  "tree": "ff936f80dc50b454247725b4b829ec43bd4156e3",
-  "patch": "891fc8a9912782eec8aa61c9bab794596567309c564b67480be8187fe34b9d32",
+  "source": "e48980b4e11eed01c50afd95c2a1b5aef5a75ec2",
+  "tree": "c91935034a503481e130cf6fe005c0493aa425dd",
+  "patch": "3e8f52728649957a7770aa7e5f89b6f627c8b42f429c391c5957f65e746bdbfc",
   "files": [
     {
       "path": "RDNA.md",
       "kind": "add",
-      "sha256": "412be41e1ff42660ac7d06de85a4da2c308fdc687174f12d1408afb78036c677"
+      "sha256": "5c19e1be37f1459e30790e0f4c11e4a942969b7a3ea20fea888c82cfc0079e63"
     },
     {
       "path": "apps/larp/src/nvprofile.rs",
@@ -45,7 +45,7 @@
     {
       "path": "crates/larp-gpu/src/lib.rs",
       "kind": "patch",
-      "sha256": "df8f66e5b72d71eba877480459a1f53b71e9a8ef652eadc71ca5f0bc6106d751"
+      "sha256": "abe4e7117e3469e771c05ef6ca8aac16d6350432d10a267e15f56d7c72bb8a90"
     },
     {
       "path": "crates/larp-gpu/src/rdna_sr.rs",
@@ -55,7 +55,7 @@
     {
       "path": "crates/larp-gpu/src/rdna_trace.rs",
       "kind": "add",
-      "sha256": "4887ab6c42ded73633e6dbfb88b7a0842322ec9c4716bbbe2f2fb9e474563497"
+      "sha256": "a690284b332c387ced6b9122090b4b95125439bf7334d6db88f2974f3769b773"
     },
     {
       "path": "crates/larp-gpu/src/rt.rs",
@@ -80,7 +80,7 @@
     {
       "path": "crates/larp-hle/src/modules/gameinput/script/observation.rs",
       "kind": "add",
-      "sha256": "4797ac8f590a2bd7a54d4ebce08b32260dfd5a0716aab6bc5093d3bc9da3adde"
+      "sha256": "ed1f6ca936e16ba03ba6b5b6b50fbdefeb49886168d857b15c965bd645edffd5"
     },
     {
       "path": "crates/larp-hle/src/modules/gameinput/script/player_gate.rs",

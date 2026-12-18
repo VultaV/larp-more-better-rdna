@@ -294,7 +294,7 @@ impl Observer {
         let Some(act) = self.active.as_mut() else {
             return;
         };
-        let sample = act.poll_frame(initial, larp_gpu::rdna_qa_frame);
+        let sample = act.poll_frame(initial, || larp_gpu::rdna_qa_hold(act.frame));
         let outcome = act.step(now, sample, safe(pad));
         match outcome {
             Status::Held => act.cue.apply(pad),

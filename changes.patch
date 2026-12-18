@@ -424,7 +424,7 @@ index 90ea4374f2c476ec02828c8ce0d89dccbcec2add..93d5019fd3f577c64180324dcb88ad7a
          crate::reflex::line();
          crate::cardzones::report();
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 6c081cbe16ffd510df993d5601c8b43ac399562f..32afe726c6f1bab94ee52544524020391f28b4f4 100644
+index 6c081cbe16ffd510df993d5601c8b43ac399562f..f42b986d6cefb33f728d3c5956ec94b4f6682998 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
 @@ -74,6 +74,10 @@ mod skodar;
@@ -434,7 +434,7 @@ index 6c081cbe16ffd510df993d5601c8b43ac399562f..32afe726c6f1bab94ee5254452402039
 +mod rdna_sr;
 +mod rdna_trace;
 +#[doc(hidden)]
-+pub use rdna_trace::rdna_qa_frame;
++pub use rdna_trace::{rdna_qa_frame, rdna_qa_hold};
  pub mod xess;
  pub mod xefg;
  mod mvfg;
