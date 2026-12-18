@@ -3,14 +3,14 @@
   "tag": "v0.7.0-experimental",
   "base": "862f596cfdfa64e048322106a8caba3ae2083d05",
   "baseTree": "693b2f17ba27d39ee86eeb916d29d540b3c4ea3e",
-  "source": "e48980b4e11eed01c50afd95c2a1b5aef5a75ec2",
-  "tree": "c91935034a503481e130cf6fe005c0493aa425dd",
-  "patch": "3e8f52728649957a7770aa7e5f89b6f627c8b42f429c391c5957f65e746bdbfc",
+  "source": "ec998d84324ad5d696797231687367dae450aa91",
+  "tree": "d55cbc4a88cf0f306d025d8bdb5164aabe6d9d99",
+  "patch": "0d5c9248ec7fcb3ec1c1b83cd8112cec297745c9a3f61d002777755277d56843",
   "files": [
     {
       "path": "RDNA.md",
       "kind": "add",
-      "sha256": "5c19e1be37f1459e30790e0f4c11e4a942969b7a3ea20fea888c82cfc0079e63"
+      "sha256": "af8f21621ec2ad9963da4a197c73046688ba228240dbe69e6fc587c7047bffce"
     },
     {
       "path": "apps/larp/src/nvprofile.rs",
@@ -101,6 +101,61 @@
       "path": "crates/larp-shader/src/emit/mod.rs",
       "kind": "patch",
       "sha256": "91641100e844cfc5aee76d23f638f6b4fac714103f7eb0c324cd3665a53dc782"
+    },
+    {
+      "path": "launcher/.gitignore",
+      "kind": "patch",
+      "sha256": "f6b0dafc4ea8bed24cbf43113aadffdebfd1d962d3042165c6d8b2016f9b8a83"
+    },
+    {
+      "path": "launcher/apps/larp-launcher/build.rs",
+      "kind": "patch",
+      "sha256": "fdf03c46d6f7e51c6ca01c7989005d06148408a64bfabcea101fbbd029d00ad9"
+    },
+    {
+      "path": "launcher/apps/larp-launcher/src/window.rs",
+      "kind": "patch",
+      "sha256": "7bb2fd5122617b5963b5f98e2042bb24d6e6557784938093aaa66a5293fa8538"
+    },
+    {
+      "path": "launcher/rdna/Cargo.lock",
+      "kind": "add",
+      "sha256": "3769a5cd14700df10df6b87b7354176d908761169dc7a61707f28008498a7cd3"
+    },
+    {
+      "path": "launcher/rdna/Cargo.toml",
+      "kind": "add",
+      "sha256": "6faba75b6909d83d7539b29a715b598e240643819fb34da883f690fc226c35d5"
+    },
+    {
+      "path": "launcher/rdna/README.md",
+      "kind": "add",
+      "sha256": "b3b6f3fe21835af09fb23a98f0b5741f6f4004e3d6164773c26989ff47755e48"
+    },
+    {
+      "path": "launcher/rdna/src/gui.rs",
+      "kind": "add",
+      "sha256": "d9f2bd8e173fe1997304e65176a4001939aac405af12b34466c2da6de7883325"
+    },
+    {
+      "path": "launcher/rdna/src/launch.rs",
+      "kind": "add",
+      "sha256": "7828c2f5d9949a1699707fad12c667b7b8e5cbdbb8298d40ba9ffcd8da37d33c"
+    },
+    {
+      "path": "launcher/rdna/src/main.rs",
+      "kind": "add",
+      "sha256": "905a277da505979f4660f2453ca6911dcd5da8fb4c83d2dca59502cfa0ae4acf"
+    },
+    {
+      "path": "launcher/rdna/src/profile.rs",
+      "kind": "add",
+      "sha256": "65f2983c0922e371c397b83ca431f42f325e361fa1d5706ac64d5e7218e9ce6e"
+    },
+    {
+      "path": "launcher/rdna/verify-inputs.ps1",
+      "kind": "add",
+      "sha256": "426c7742b36389c1a1efce4f6c5d0cf2cefe28b630be0f5e97209e19e871316d"
     }
   ]
 }

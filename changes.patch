@@ -885,3 +885,212 @@ index 113cec73c5a65d63866f4ad02884b3133dd26d2d..fb7d4d60ff51b5cff1464ec4fc6fbf2d
  #[cfg(test)]
  mod w4_tests {
      #[test]
+diff --git a/launcher/.gitignore b/launcher/.gitignore
+index b83d22266ac8aa2f8df2edef68082c789727841d..ed7b28582263735e5cb4d8929ce9117d05637b2a 100644
+--- a/launcher/.gitignore
++++ b/launcher/.gitignore
+@@ -1 +1,2 @@
+ /target/
++/rdna/target/
+diff --git a/launcher/apps/larp-launcher/build.rs b/launcher/apps/larp-launcher/build.rs
+index e4a706ad41d6e9f9e38aad10277525cf03119fe5..3491b32193bcac258466ee7b5d5db54d78f80e54 100644
+--- a/launcher/apps/larp-launcher/build.rs
++++ b/launcher/apps/larp-launcher/build.rs
+@@ -96,8 +96,7 @@ fn generate_ico() -> Vec<u8> {
+             let mut g = (78.0 * (1.0 - t) + 216.0 * t) as u8;
+             let mut b = (162.0 * (1.0 - t) + 245.0 * t) as u8;
+             // Subtle dark inner badge border & play chevron
+-            let in_play = nx >= 0.36
+-                && nx <= 0.72
++            let in_play = (0.36..=0.72).contains(&nx)
+                 && (ny - 0.5).abs() <= (0.72 - nx) * 0.62;
+             if in_play && alpha == 255 {
+                 r = 16;
+@@ -164,6 +163,14 @@ fn compile_rc(out_dir: &Path, rc_path: &Path, res_path: &Path) -> Option<PathBuf
+ 
+ fn main() {
+     println!("cargo:rerun-if-changed=build.rs");
++    // The local RDNA workspace shares the LMB surface and resources only.
++    println!("cargo:rustc-check-cfg=cfg(rdna_desktop)");
++    let rdna = env::var("CARGO_PKG_NAME").as_deref() == Ok("jjamppong-rdna-launcher");
++    if rdna {
++        println!("cargo:rustc-cfg=rdna_desktop");
++        println!("cargo:rerun-if-env-changed=JJAM_PROFILE_SHA256");
++        println!("cargo:rerun-if-changed=../apps/larp-launcher/build.rs");
++    }
+     // Nothing in the parked supervisor may eagerly import the GUI graphics stack.
+     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+         println!("cargo:rustc-link-arg=delayimp.lib");
+@@ -177,7 +184,15 @@ fn main() {
+             let res_path = out_dir.join("lmb-launcher.res");
+             let _ = fs::write(&manifest_path, MANIFEST_XML);
+             let _ = fs::write(&ico_path, generate_ico());
+-            let _ = fs::write(&rc_path, RC_SOURCE);
++            let rc = if rdna {
++                RC_SOURCE
++                    .replace("larp-launcher", "JjamppongLauncher")
++                    .replace("LMB Launcher", "Jjamppong RDNA Launcher")
++                    .replace("Larp More Better", "Jjamppong RDNA / Larp More Better")
++            } else {
++                RC_SOURCE.to_owned()
++            };
++            let _ = fs::write(&rc_path, rc);
+             if let Some(res) = compile_rc(&out_dir, &rc_path, &res_path) {
+                 println!("cargo:rustc-link-arg={}", res.display());
+             }
+diff --git a/launcher/apps/larp-launcher/src/window.rs b/launcher/apps/larp-launcher/src/window.rs
+index b36f9aff423632ee2606d6c8731debf3b38cf764..99f802b1ab3d713820ea7f787a8fa586febbb21a 100644
+--- a/launcher/apps/larp-launcher/src/window.rs
++++ b/launcher/apps/larp-launcher/src/window.rs
+@@ -1,6 +1,7 @@
+ //! HWND and swap chain ownership ends before crossing the Play boundary.
+ use crate::gui::{Action, AppState, Input};
+ use anyhow::{Context, Result, ensure};
++#[cfg(not(rdna_desktop))]
+ use larp_launcher::{self as core, discover};
+ use larp_ui::{
+     primitives::{OutputSpec, SLOT_MIDDLE},
+@@ -12,7 +13,7 @@ use larp_ui_d3d12::{
+     renderer::{Background, ExternalTarget, OneShot, UiRenderer},
+ };
+ use std::{
+-    path::{Path, PathBuf},
++    path::Path,
+     time::{Duration, Instant},
+ };
+ use windows::{
+@@ -25,10 +26,14 @@ use windows::{
+             Gdi::*,
+         },
+         System::{Com::*, LibraryLoader::GetModuleHandleW, Threading::WaitForSingleObject},
+-        UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
++        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+     },
+-    core::{HSTRING, Interface, w},
++    core::{Interface, w},
+ };
++#[cfg(not(rdna_desktop))]
++use std::path::PathBuf;
++#[cfg(not(rdna_desktop))]
++use windows::{Win32::UI::Shell::*, core::HSTRING};
+ use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+ const WM_MOUSELEAVE: u32 = 0x02a3;
+ const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
+@@ -458,7 +463,11 @@ impl Surface {
+     pub fn new(smoke: bool) -> Result<Self> {
+         unsafe {
+             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+-            let class = w!("LarpLauncherWindow");
++            let (class, title) = if cfg!(rdna_desktop) {
++                (w!("JjamppongRDNALauncherWindow"), w!("Jjamppong RDNA Launcher"))
++            } else {
++                (w!("LarpLauncherWindow"), w!("LMB Launcher"))
++            };
+             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
+             let wc = WNDCLASSW {
+                 hInstance: instance,
+@@ -489,7 +498,7 @@ impl Surface {
+             let hwnd = CreateWindowExW(
+                 WINDOW_EX_STYLE(0),
+                 class,
+-                w!("LMB Launcher"),
++                title,
+                 WS_OVERLAPPEDWINDOW,
+                 area.left + (area.right - area.left - width) / 2,
+                 area.top + (area.bottom - area.top - height) / 2,
+@@ -685,6 +694,7 @@ impl Surface {
+     }
+ }
+ 
++#[cfg(not(rdna_desktop))]
+ fn folder(hwnd: HWND, title: windows::core::PCWSTR) -> Result<Option<PathBuf>> {
+     unsafe {
+         let dialog: IFileOpenDialog =
+@@ -736,6 +746,7 @@ fn work_area(hwnd: Option<HWND>) -> RECT {
+         area
+     }
+ }
++#[cfg(not(rdna_desktop))]
+ fn shell_open(hwnd: HWND, target: &HSTRING, failure: &'static str) -> Result<()> {
+     unsafe {
+         ensure!(
+@@ -757,6 +768,11 @@ fn motion() -> bool {
+     }
+     enabled == 0
+ }
++#[cfg(rdna_desktop)]
++fn handle(a: &mut AppState, _: HWND, effect: Result<Action>) -> Option<Action> {
++    a.handle(effect)
++}
++#[cfg(not(rdna_desktop))]
+ fn handle(a: &mut AppState, hwnd: HWND, effect: Result<Action>) -> Option<Action> {
+     let result = (|| -> Result<Option<Action>> {
+         match effect? {
+@@ -850,6 +866,12 @@ impl View {
+                 a.activated();
+                 return None;
+             }
++            #[cfg(rdna_desktop)]
++            Event::Settings => {
++                a.os_reduce = motion();
++                Ok(Action::None)
++            }
++            #[cfg(not(rdna_desktop))]
+             Event::Settings => {
+                 a.refresh_developer_mode();
+                 a.os_reduce = motion();
+@@ -946,6 +968,9 @@ fn buttons(state: &XINPUT_STATE) -> u16 {
+         }
+ }
+ fn interact(root: &Path) -> Result<()> {
++    #[cfg(rdna_desktop)]
++    let mut app = AppState::open(root)?;
++    #[cfg(not(rdna_desktop))]
+     let mut app = AppState::open(root, core::state_dir()?.join("art"), false)?;
+     app.os_reduce = motion();
+     QUEUE.with_borrow_mut(VecDeque::clear);
+@@ -1019,6 +1044,15 @@ fn interact(root: &Path) -> Result<()> {
+                 break 'events;
+             }
+             let visible = v.render(dirty);
++            #[cfg(rdna_desktop)]
++            if visible && v.app.qa_ready() {
++                // Route one local QA activation through the same button as the
++                // keyboard and gamepad. Never synthesize global OS input.
++                let action = v.app.qa_action();
++                if v.finish(Ok(action)).is_some() {
++                    break 'events;
++                }
++            }
+             dirty = false;
+             let mut wait = if !visible || v.surface.chain.as_ref().is_some_and(|c| c.occluded) {
+                 dirty = true;
+@@ -1056,9 +1090,19 @@ fn interact(root: &Path) -> Result<()> {
+         }
+     }
+     VIEW.with_borrow_mut(|v| *v = Weak::new());
++    #[cfg(rdna_desktop)]
++    let play = state.borrow().app.play_request()?;
++    #[cfg(rdna_desktop)]
++    let renderer = state.borrow().surface.name();
+     drop(state);
++    #[cfg(rdna_desktop)]
++    if let Some(mode) = play {
++        // Release the UI swap chain and device before the game chooses its adapter.
++        return crate::launch::play(root, mode, &renderer);
++    }
+     Ok(())
+ }
++#[cfg(not(rdna_desktop))]
+ fn handoff(root: &Path, hw: &discover::Hardware) -> Result<std::process::Child> {
+     let exe = std::env::current_exe()?;
+     Ok(std::process::Command::new(exe)
+@@ -1077,7 +1121,7 @@ pub fn run(root: &Path) -> Result<()> {
+     result
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, not(rdna_desktop)))]
+ mod tests {
+     use super::*;
+     use std::{fs, thread::sleep};
