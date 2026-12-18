@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Optional CPU ordering trace. Does not control, identify or time GPU completion.
+mod pose;
+pub use pose::rdna_qa_view;
 use std::{
     fs::File,
     io::{self, BufWriter, Write},
@@ -18,6 +20,7 @@ struct Row {
     frame: u64,
     event: &'static str,
     id: u64,
+    pose: Option<pose::Sample>,
 }
 struct Trace {
     seq: Mutex<u64>,
@@ -25,12 +28,18 @@ struct Trace {
 }
 impl Trace {
     fn emit(&self, event: &'static str, id: Option<u64>) -> u64 {
+        self.emit_pose(event, id, None)
+    }
+    fn emit_pose(&self, event: &'static str, id: Option<u64>, pose: Option<pose::Sample>) -> u64 {
         // Serialize only reading the clock and enqueueing a small row. Never
         // hold this mutex over either external call, a file write or a wait.
         let mut seq = self.seq.lock().unwrap_or_else(|e| e.into_inner());
         *seq += 1;
         let qpc = larp_core::flight::qpc_now();
         let id = id.unwrap_or(*seq);
+        if let Some(sample) = &pose {
+            sample.publish(*seq);
+        }
         // SAFETY: returns a number for the calling thread, no pointer inputs.
         let tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         let _ = self.tx.try_send(Row {
@@ -40,6 +49,7 @@ impl Trace {
             frame: crate::frame::current(),
             event,
             id,
+            pose,
         });
         id
     }
@@ -57,6 +67,7 @@ fn create(path: &Path) -> io::Result<File> {
 }
 fn start(path: &Path) -> io::Result<Trace> {
     let file = create(path)?;
+    let mut poses = pose::open(path);
     let (tx, rx) = mpsc::sync_channel::<Row>(1024);
     std::thread::Builder::new()
         .name("rdna-sr-trace".into())
@@ -71,8 +82,15 @@ fn start(path: &Path) -> io::Result<Trace> {
                 frame,
                 event,
                 id,
+                pose,
             } in rx
             {
+                if let (Some(sample), Some(sink)) = (pose, poses.as_mut())
+                    && let Err(e) = sample.write(sink, pid, seq, qpc, id)
+                {
+                    tracing::warn!(error=%e, "RDNA camera trace write stopped");
+                    poses = None;
+                }
                 let result = writeln!(out, "1,{pid},{hz},{seq},{qpc},{tid},{frame},{event},{id}")
                     .and_then(|_| {
                         if event == "meter" {
@@ -118,6 +136,14 @@ impl Call {
     pub(super) fn mark(self, event: &'static str) {
         if let Some((t, id)) = self.0 {
             t.emit(event, Some(id));
+        }
+    }
+    pub(super) fn upscaled(self, planes: [f32; 2], fov: f32, inverted: bool, reset: bool) {
+        if let Some((t, id)) = self.0 {
+            let sample = pose::enabled().then(|| {
+                pose::Sample::new(crate::dlssfg::rdna_view(planes, fov, inverted), fov, reset)
+            });
+            t.emit_pose("sr_ok", Some(id), sample);
         }
     }
 }

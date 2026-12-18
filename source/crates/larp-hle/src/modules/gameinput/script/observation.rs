@@ -2,8 +2,11 @@
 //! A bounded observation pad for the isolated host. Optional, never sends
 //! system input, never opens other applications, and does not access title
 //! memory. The local controller records a fresh scene before every cue.
-//! Adapted from Jjamppong 249/251 for walking and camera checks only.
+//! Adapted from Jjamppong 249/251. The trial 253/255 road probe is
+//! independently opt-in and requires both a live trace and driver checks.
+mod pilot;
 use super::{Duration, Instant, PadState};
+use pilot::Pilot;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -22,6 +25,8 @@ enum Axis {
     Back,
     SideLeft,
     SideRight,
+    Enter,
+    Drive,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -30,7 +35,18 @@ struct Cue {
     ms: u64,
 }
 
+#[cfg(test)]
 fn parse(line: &str, pid: u32, ordinal: u32, frame: u64) -> Option<Cue> {
+    request(line, pid, ordinal, frame, false).map(|(cue, _)| cue)
+}
+
+fn request(
+    line: &str,
+    pid: u32,
+    ordinal: u32,
+    frame: u64,
+    road: bool,
+) -> Option<(Cue, Option<Pilot>)> {
     let mut words = line.strip_suffix('\n')?.split(' ');
     if words.next()? != pid.to_string() || words.next()? != ordinal.to_string() {
         return None;
@@ -40,7 +56,8 @@ fn parse(line: &str, pid: u32, ordinal: u32, frame: u64) -> Option<Cue> {
     if seen.to_string() != word || frame.checked_sub(seen)? > 32 {
         return None;
     }
-    let (axis, max) = match words.next()? {
+    let name = words.next()?;
+    let (axis, max) = match name {
         "yaw-l" => (Axis::Left, 24),
         "yaw-r" => (Axis::Right, 24),
         "pitch-u" => (Axis::Up, 24),
@@ -49,6 +66,8 @@ fn parse(line: &str, pid: u32, ordinal: u32, frame: u64) -> Option<Cue> {
         "back" => (Axis::Back, 30),
         "side-l" => (Axis::SideLeft, 30),
         "side-r" => (Axis::SideRight, 30),
+        "enter" if road => (Axis::Enter, 7),
+        n if road && n.starts_with("drive-") => (Axis::Drive, 1440),
         _ => return None,
     };
     let word = words.next()?;
@@ -56,10 +75,21 @@ fn parse(line: &str, pid: u32, ordinal: u32, frame: u64) -> Option<Cue> {
     if ticks.to_string() != word || words.next().is_some() || !(1..=max).contains(&ticks) {
         return None;
     }
-    Some(Cue {
-        axis,
-        ms: ticks * 50,
-    })
+    if axis == Axis::Enter && ticks != 7 {
+        return None;
+    }
+    let pilot = if axis == Axis::Drive {
+        Some(Pilot::parse(name, ticks)?)
+    } else {
+        None
+    };
+    Some((
+        Cue {
+            axis,
+            ms: ticks * 50,
+        },
+        pilot,
+    ))
 }
 
 impl Cue {
@@ -77,6 +107,8 @@ impl Cue {
             Axis::Back => pad.left_y = -0.72,
             Axis::SideLeft => pad.left_x = -0.72,
             Axis::SideRight => pad.left_x = 0.72,
+            Axis::Enter => pad.buttons |= super::Y,
+            Axis::Drive => {} // Only the driver-gated pilot can supply these.
         }
     }
 }
@@ -141,15 +173,16 @@ impl Active {
     }
 }
 
-fn file_line(path: &Path) -> Result<Option<String>, ()> {
+fn file_line(path: &Path, road: bool) -> Result<Option<String>, ()> {
     use std::io::Read;
+    let limit = if road { 1024 } else { 80 };
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
     if !meta.is_file()
-        || meta.len() > 80
+        || meta.len() > limit
         || !meta
             .modified()
             .ok()
@@ -160,7 +193,9 @@ fn file_line(path: &Path) -> Result<Option<String>, ()> {
     }
     let mut line = String::new();
     let f = fs::File::open(path).map_err(|_| ())?;
-    f.take(81).read_to_string(&mut line).map_err(|_| ())?;
+    f.take(limit + 1)
+        .read_to_string(&mut line)
+        .map_err(|_| ())?;
     if line.len() as u64 != meta.len() {
         return Err(());
     }
@@ -174,6 +209,9 @@ pub(super) struct Observer {
     expires: Instant,
     ordinal: u32,
     active: Option<Active>,
+    road: bool,
+    entered: bool,
+    pilot: Option<Pilot>,
     cancelled: bool,
 }
 
@@ -230,6 +268,12 @@ impl Observer {
             expires: now + Duration::from_secs(2400),
             ordinal: 1,
             active: None,
+            road: std::env::var("JJAM_RDNA_ROAD").as_deref() == Ok("1")
+                && std::env::var("JJAM_RDNA_POSE").as_deref() == Ok("1")
+                && std::env::var_os("JJAM_RDNA_SR_TRACE").as_deref()
+                    == Some(path.with_file_name("sr.csv").as_os_str()),
+            entered: false,
+            pilot: None,
             cancelled: false,
         })
     }
@@ -264,7 +308,7 @@ impl Observer {
                 return;
             }
             let path = self.path.with_extension(format!("view{}", self.ordinal));
-            let line = match file_line(&path) {
+            let line = match file_line(&path, self.road) {
                 Ok(None) => return,
                 Ok(Some(line)) => line,
                 Err(()) => return self.stop(),
@@ -278,9 +322,20 @@ impl Observer {
                 self.advance(now);
                 return;
             };
-            let Some(cue) = parse(&line, std::process::id(), self.ordinal, frame) else {
+            let Some((cue, pilot)) =
+                request(&line, std::process::id(), self.ordinal, frame, self.road)
+            else {
                 return self.stop();
             };
+            if (cue.axis == Axis::Enter
+                && (self.entered || crate::vehicle::seat() != crate::vehicle::Seat::None))
+                || (pilot.is_some() && (!self.entered || !pilot::driver_ready()))
+            {
+                tracing::warn!("RDNA road cue refused outside expected seat");
+                return self.stop();
+            }
+            self.entered |= cue.axis == Axis::Enter;
+            self.pilot = pilot;
             self.active = Some(Active {
                 cue,
                 start: now,
@@ -295,11 +350,28 @@ impl Observer {
             return;
         };
         let sample = act.poll_frame(initial, || larp_gpu::rdna_qa_hold(act.frame));
-        let outcome = act.step(now, sample, safe(pad));
+        let good = safe(pad) && (self.pilot.is_none() || pilot::driver_ready());
+        let outcome = act.step(now, sample, good);
         match outcome {
-            Status::Held => act.cue.apply(pad),
+            Status::Held => {
+                if let Some(p) = self.pilot.as_mut() {
+                    if !p.apply(pad, now.duration_since(act.start), self.ordinal, act.frame) {
+                        self.stop();
+                    }
+                } else {
+                    act.cue.apply(pad);
+                }
+            }
             Status::Interrupted => self.stop(),
             Status::Released | Status::Partial => {
+                if self
+                    .pilot
+                    .take()
+                    .is_some_and(|p| !p.finished() || outcome == Status::Partial)
+                {
+                    tracing::warn!(frame = act.frame, "RDNA incomplete drive, neutral now");
+                    return self.stop();
+                }
                 let us = now.duration_since(act.start).as_micros() as u64;
                 tracing::info!(
                     ordinal = self.ordinal,
@@ -455,11 +527,32 @@ mod tests {
             std::process::id(),
             larp_core::flight::qpc_now()
         ));
-        assert_eq!(file_line(&path), Ok(None));
+        assert_eq!(file_line(&path, false), Ok(None));
         fs::write(&path, "123 1 4 walk 4\n").unwrap();
-        assert_eq!(file_line(&path), Ok(Some("123 1 4 walk 4\n".to_owned())));
+        assert_eq!(
+            file_line(&path, false),
+            Ok(Some("123 1 4 walk 4\n".to_owned()))
+        );
         fs::write(&path, [b'x'; 100]).unwrap();
-        assert!(file_line(&path).is_err());
+        assert!(file_line(&path, false).is_err());
+        fs::write(&path, [b'x'; 1025]).unwrap();
+        assert!(file_line(&path, true).is_err());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rdna_road_controls_require_separate_enable_and_bounded_request() {
+        let drive = "98 4 123 drive-10_0_50.12_0_h 22\n";
+        assert!(request(drive, 98, 4, 126, false).is_none());
+        assert!(request(drive, 98, 4, 126, true).unwrap().1.is_some());
+        assert!(request("98 4 123 enter 6\n", 98, 4, 126, true).is_none());
+        assert_eq!(
+            request("98 4 123 enter 7\n", 98, 4, 126, true)
+                .unwrap()
+                .0
+                .axis,
+            Axis::Enter
+        );
+        assert!(request("98 4 123 drive-10_0_50 9\n", 98, 4, 126, true).is_none());
     }
 }

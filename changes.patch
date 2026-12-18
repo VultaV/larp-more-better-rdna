@@ -158,6 +158,25 @@ index 2f0a257e7eaaa5d53765e7db23af8bc13a06fd23..c9f17f284f247d4cc83d4f5a94793c62
          } else {
              tracing::debug!(format = f.Format.0, ?resource, "capture: a target not dumped, for its format");
          }
+diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
+index 5955a9ba7604860bb4de45ab048b4fa622edf74b..ba42a2ea6c8f4b156e2b21772f7d8cdfb421a9b2 100644
+--- a/crates/larp-gpu/src/dlssfg.rs
++++ b/crates/larp-gpu/src/dlssfg.rs
+@@ -1620,6 +1620,14 @@ impl View {
+     }
+ }
+ 
++// Read-only trial 253 pose sample. The caller gates this on the opt-in
++// SR recorder. It never activates an engine frame generator.
++pub(super) fn rdna_view(planes: [f32; 2], fov: f32, depth_inverted: bool) -> Option<([[f32; 3]; 4], f32)> {
++    let camera = CAMERA_SOURCE.get().and_then(|read| read())?;
++    let view = View::of_parts(&camera, planes, fov, depth_inverted)?;
++    Some((view.axes(), view.aspect))
++}
++
+ /// World-to-view and unjittered view-to-clip matrices (row-major, row vectors) for DLSS Ray
+ /// Reconstruction (`crate::dlss`), or `None` if no matching camera record is available.
+ pub(crate) fn camera_matrices(planes: [f32; 2], fov: f32, depth_inverted: bool) -> Option<[[[f32; 4]; 4]; 2]> {
 diff --git a/crates/larp-gpu/src/draw.rs b/crates/larp-gpu/src/draw.rs
 index 6be6839210b2b20ddc66c4d5980f44fd4b6fee4d..e80a8cc2d74c43b64aed86d6c0e59fd47f1e0230 100644
 --- a/crates/larp-gpu/src/draw.rs
@@ -181,7 +200,7 @@ index 6be6839210b2b20ddc66c4d5980f44fd4b6fee4d..e80a8cc2d74c43b64aed86d6c0e59fd4
          crate::passrec::after(list, recorded);
          #[cfg(feature = "diagnostics")]
 diff --git a/crates/larp-gpu/src/fsr.rs b/crates/larp-gpu/src/fsr.rs
-index f574cb7bca77b8199b517f953daf0eb0d9320555..35d433a6b0b05f38bd000d0a8ad03ee9045bfb61 100644
+index f574cb7bca77b8199b517f953daf0eb0d9320555..75620d2928ea2eb1da05c19840a7b1d9bbf0b27f 100644
 --- a/crates/larp-gpu/src/fsr.rs
 +++ b/crates/larp-gpu/src/fsr.rs
 @@ -494,6 +494,7 @@ fn prepare_dispatch_resources<T>(
@@ -210,7 +229,7 @@ index f574cb7bca77b8199b517f953daf0eb0d9320555..35d433a6b0b05f38bd000d0a8ad03ee9
          EVALUATED.fetch_add(1, Relaxed);
          code = ffx::OK;
 +        crate::rdna_trace::fsr_ok(title.render, title.upscale);
-+        sr.mark("sr_ok");
++        sr.upscaled(title.planes, title.fov, ctx_flags & DEPTH_INVERTED != 0, reset);
          // The frame's depth, motion vectors and camera, for the frame
          // generated at its present.
          crate::dlssfg::dispatched(
@@ -424,10 +443,10 @@ index 90ea4374f2c476ec02828c8ce0d89dccbcec2add..93d5019fd3f577c64180324dcb88ad7a
          crate::reflex::line();
          crate::cardzones::report();
 diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
-index 6c081cbe16ffd510df993d5601c8b43ac399562f..f42b986d6cefb33f728d3c5956ec94b4f6682998 100644
+index 6c081cbe16ffd510df993d5601c8b43ac399562f..ebed16da1f09ca1c215d12f8cf4095b62db16ffe 100644
 --- a/crates/larp-gpu/src/lib.rs
 +++ b/crates/larp-gpu/src/lib.rs
-@@ -74,6 +74,10 @@ mod skodar;
+@@ -74,6 +74,12 @@ mod skodar;
  pub mod ffx;
  pub mod fsr;
  mod fsrfg;
@@ -435,10 +454,12 @@ index 6c081cbe16ffd510df993d5601c8b43ac399562f..f42b986d6cefb33f728d3c5956ec94b4
 +mod rdna_trace;
 +#[doc(hidden)]
 +pub use rdna_trace::{rdna_qa_frame, rdna_qa_hold};
++#[doc(hidden)]
++pub use rdna_sr::rdna_qa_view;
  pub mod xess;
  pub mod xefg;
  mod mvfg;
-@@ -119,7 +123,7 @@ mod monitor;
+@@ -119,7 +125,7 @@ mod monitor;
  pub mod tonemap;
  pub(crate) mod hudless;
  mod host;
@@ -447,7 +468,7 @@ index 6c081cbe16ffd510df993d5601c8b43ac399562f..f42b986d6cefb33f728d3c5956ec94b4
  pub mod nvapi;
  mod indirect;
  pub mod list;
-@@ -148,6 +152,7 @@ pub mod root;
+@@ -148,6 +154,7 @@ pub mod root;
  pub mod rootsize;
  mod rt;
  pub use host::{adapter_info, log_native_fence_wait_summary};
