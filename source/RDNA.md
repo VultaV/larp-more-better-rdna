@@ -1,0 +1,14 @@
+# Jjamppong RDNA on LMB 0.7
+
+This Windows development branch starts at the [LMB v0.7.0-experimental source snapshot](https://github.com/larp-more-better/larp-more-better/commit/862f596cfdfa64e048322106a8caba3ae2083d05) under [GPL-3.0-or-later](LICENSE). Keep [upstream credits](CREDITS.md), licenses and notices with the corresponding source. The annotated tag object is `19410a4d002198202c798b68e6921dd17ae68605` and the tree is `693b2f17ba27d39ee86eeb916d29d540b3c4ea3e`. The upstream subject identifies engine e6c0b95 and launcher 77da05a. The original README still links to the older 0.6.3 bundle. No bundled launcher or binary from that page is required for this source checkout.
+
+## Trial 270 · Startup and renderer compatibility
+
+The complete source tree remains the base, including the renderer, CPU translation, shader compiler, storage, memory handling, audio, input, HUD and launcher sources. The engine is built from the root Cargo workspace. The separate launcher has not been built or deployed. The Rust 1.98.1 offline build selects upstream's Rust Opus path on this machine without clang-cl.
+
+* Automatic NVIDIA shader-heap queries are skipped when DXGI enumerates only AMD hardware on native Windows. A failed query, Wine or a mixed set keeps the original path. The explicit NVIDIA profile command is unchanged. The selected adapter and driver remain under the engine's control.
+* `JJAM_RDNA_RT_OWNER=1` selects Jjamppong's Radeon explicit TLAS read guard from 4dd6346 and counters from 315de52. See also VODKA / SousaTrashBin 747eec1 in the source notice. In the new snapshot the translator can still encounter another recording's provisional TLAS. An earlier submitted generation is usable only with matching resource and range identity. An optional unbound view keeps its empty fallback. This guard has no global fence wait.
+* `JJAM_RDNA_WIDE_VARYINGS=1` selects the graphics interface from 3c884c0 on AMD. The snapshot still couples 16-bit stage I/O to W6 on capable devices. The opt-in widens matching attributes at both ends while preserving W6 arithmetic. The host cache profile and affected shader fingerprints include the change. Use an independent cache. The 0.6.3 car and glass result does not establish a regression or a fix on 0.7.
+* The Windows/adapter/driver-specific PSO identity stays intact. The upstream automatic placed-RT policy stays on its original eligible adapters. No NVIDIA library, driver profile or frame generator is forced on Radeon.
+
+Leave both switches unset to retain upstream TLAS and shader behavior. Keep the default launch profile, save, shader cache, and executable separate. The old 261 live reflection reset and the 265, 266 and 269 experiments are excluded.

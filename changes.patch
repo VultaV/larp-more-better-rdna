@@ -1,0 +1,396 @@
+diff --git a/apps/larp/src/nvprofile.rs b/apps/larp/src/nvprofile.rs
+index 825c1377bd5001a26193bc902ca48f66f9e2ea96..7949b732bac01a1873a3ec2107523c8492430667 100644
+--- a/apps/larp/src/nvprofile.rs
++++ b/apps/larp/src/nvprofile.rs
+@@ -540,6 +540,9 @@ fn heap_mb_in(drs: &Drs, exe: &str) -> Option<Option<u32>> {
+ }
+ 
+ pub fn query_heap_mb(exe: &str) -> Option<Option<u32>> {
++    if larp_gpu::native_radeon_only() {
++        return None;
++    }
+     let drs = Drs::open().ok()?;
+     heap_mb_in(&drs, exe)
+ }
+@@ -563,6 +566,10 @@ fn query_startup_heaps(exe: &str) -> (Option<Option<u32>>, Option<Option<u32>>)
+ }
+ 
+ pub fn startup_shader_heap() -> Option<Option<u32>> {
++    if larp_gpu::native_radeon_only() {
++        tracing::info!("RDNA startup: native AMD adapters only, skipping NVIDIA DRS shader-heap queries");
++        return None;
++    }
+     let running = std::env::current_exe().ok();
+     let exe = running
+         .as_deref()
+diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
+index 90ea4374f2c476ec02828c8ce0d89dccbcec2add..33bee4d1e067b20b4859487a54831c6a4ccba5a9 100644
+--- a/crates/larp-gpu/src/host.rs
++++ b/crates/larp-gpu/src/host.rs
+@@ -2873,6 +2873,14 @@ fn create() -> windows::core::Result<Host> {
+         // AMD GPUs have native -0 < +0 `v_max_f32`/`v_min_f32` and exact RTZ `legacyF32ToF16`.
+         let is_amd = vendor_id == Some(AMD_VENDOR_ID);
+         larp_shader::emit::set_host_amd(is_amd);
++        if is_amd {
++            tracing::info!(
++                w6 = larp_shader::emit::mesh_f16_intrinsic_sram_enabled(),
++                w4 = larp_shader::emit::mesh_fp16_io_enabled(),
++                wide = larp_shader::emit::rdna_wide_varyings(),
++                "RDNA graphics interface"
++            );
++        }
+         if is_amd {
+             tracing::info!(
+                 bvh_fences = larp_shader::emit::bvh_fences_enabled(),
+@@ -23591,6 +23599,52 @@ pub fn probe_primary_gpu() -> Option<(String, u32, Option<u64>)> {
+     best.map(|(name, vendor, umd, _)| (name, vendor, umd))
+ }
+ 
++/// Exclude only the automatic NVIDIA profile queries on known native
++/// Radeon-only machines. A primary adapter or largest-VRAM guess is
++/// insufficient on mixed systems. Never create a device to answer this.
++pub fn native_radeon_only() -> bool {
++    static ONLY: OnceLock<bool> = OnceLock::new();
++    *ONLY.get_or_init(|| {
++        if on_wine() {
++            return false;
++        }
++        // SAFETY: read-only enumeration of hardware and its descriptors.
++        let Ok(factory): Result<IDXGIFactory1, _> = (unsafe { CreateDXGIFactory1() }) else {
++            return false;
++        };
++        let mut vendors = Vec::new();
++        for idx in 0.. {
++            // SAFETY: indices are sequential. Only DXGI's normal end counts.
++            match unsafe { factory.EnumAdapters1(idx) } {
++                Ok(adapter) => {
++                    // SAFETY: a live DXGI adapter.
++                    let Ok(desc) = (unsafe { adapter.GetDesc1() }) else { return false };
++                    if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
++                        vendors.push(desc.VendorId);
++                    }
++                }
++                Err(e) if e.code() == DXGI_ERROR_NOT_FOUND => return rdna_only_hardware(&vendors),
++                Err(_) => return false,
++            }
++        }
++        false
++    })
++}
++
++fn rdna_only_hardware(ids: &[u32]) -> bool {
++    !ids.is_empty() && ids.iter().all(|&id| id == AMD_VENDOR_ID)
++}
++
++#[cfg(test)]
++#[test]
++fn rdna_profile_probe_preserves_unknown_and_mixed_adapters() {
++    assert!(rdna_only_hardware(&[0x1002]));
++    assert!(rdna_only_hardware(&[0x1002, 0x1002]));
++    for ids in [&[][..], &[0x10de], &[0], &[0x8086], &[0x1002, 0x10de], &[0x10de, 0x1002], &[0x1002, 0x8086]] {
++        assert!(!rdna_only_hardware(ids));
++    }
++}
++
+ pub(crate) fn presented(result: windows::core::HRESULT) {
+     crate::progress::emit_window_ready_once();
+     crate::overlay::perf::presented();
+@@ -26116,6 +26170,7 @@ impl MeterReport {
+         }
+         if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
+             tracing::info!("{}", card_memory_line(groups));
++            crate::rt::rdna_owner_report();
+         }
+         crate::reflex::line();
+         crate::cardzones::report();
+diff --git a/crates/larp-gpu/src/lib.rs b/crates/larp-gpu/src/lib.rs
+index 6c081cbe16ffd510df993d5601c8b43ac399562f..aab97d405eb7dcd6199f145be5fc2df08d3e579c 100644
+--- a/crates/larp-gpu/src/lib.rs
++++ b/crates/larp-gpu/src/lib.rs
+@@ -119,7 +119,7 @@ mod monitor;
+ pub mod tonemap;
+ pub(crate) mod hudless;
+ mod host;
+-pub use host::probe_primary_gpu;
++pub use host::{native_radeon_only, probe_primary_gpu};
+ pub mod nvapi;
+ mod indirect;
+ pub mod list;
+diff --git a/crates/larp-gpu/src/rt.rs b/crates/larp-gpu/src/rt.rs
+index acdb11154370a967c8ef394e0e812756888b806c..12f10dec4eada68ec333c77bef1dc520ba0f1acd 100644
+--- a/crates/larp-gpu/src/rt.rs
++++ b/crates/larp-gpu/src/rt.rs
+@@ -110,6 +110,8 @@ use crate::host::{HostList, QueueFence, host, transition};
+ use crate::sparse::{Class, Span, Sparse};
+ 
+ mod opt;
++mod rdna_owner;
++pub(crate) use rdna_owner::report as rdna_owner_report;
+ mod scratch;
+ 
+ /// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
+@@ -1167,6 +1169,8 @@ struct Structure {
+     /// Unique monotonic generation assigned to every created/copied structure so two distinct
+     /// RT copies (`record_id == 0`) can never alias during concurrent update/refusal checks.
+     struct_gen: u64,
++    /// Explicit root views can be translated before another list's build runs.
++    writer: Option<Box<rdna_owner::Writer>>,
+     /// Monotonic recording batch ID that installed this provisional entry (0 for copy-compact).
+     record_id: u64,
+     /// Shared submission flag for the recording that installed this entry (`true` once submitted,
+@@ -2145,6 +2149,10 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
+     if let Some(title) = title
+         && let Some(s) = map_read().as_ref().and_then(|m| m.get(&title)).filter(|s| s.top)
+     {
++        if rdna_owner::enabled() && !rdna_owner::admit(s, list, hash, view) {
++            count(hash, P_DROPPED);
++            return None;
++        }
+         list.keep(&s.resource);
+         keep_span(list, &s.span);
+         keep_span(list, &s.prev_span);
+@@ -2167,6 +2175,10 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
+         count(hash, P_BOUND_HOST);
+         return Some((s.gpu, array));
+     }
++    if rdna_owner::enabled() && rdna_owner::unbuilt(title, list, hash, view) {
++        count(hash, P_DROPPED);
++        return None;
++    }
+     list.keep(&ready.empty);
+     count(hash, P_BOUND_EMPTY);
+     Some((ready.empty_gpu, pool))
+@@ -4589,6 +4601,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
+                 updated,
+                 decoded_ibs: None,
+                 struct_gen: next_struct_gen(),
++                writer: None,
+                 record_id: 0,
+                 submitted: committed_flag(),
+             },
+@@ -6605,35 +6618,36 @@ fn plan_job_builds(l: &HostList, jobs: &mut [Job], plan: BuildPlanning<'_>) {
+             compactable
+         };
+         let prev_refit_before_put = refit_get(job.dest);
+-        if let Some(prev_struct) = put(
+-            m,
+-            job.dest,
+-            Structure {
+-                resource,
+-                gpu,
+-                size,
+-                lease,
+-                span,
+-                top: job.top,
+-                updatable: flags & 0x1 != 0,
+-                build_flags: flags & !0x20,
+-                geom_sig,
+-                holds,
+-                prev_holds,
+-                prev_span,
+-                build_gen,
+-                range,
+-                ranges,
+-                compactable,
+-                own_compact_tracked,
+-                compacted,
+-                updated,
+-                decoded_ibs: job.cached_ibs.take(),
+-                struct_gen: next_struct_gen(),
+-                record_id,
+-                submitted: batch_submitted.clone(),
+-            },
+-        ) {
++        let mut planned = Structure {
++            resource,
++            gpu,
++            size,
++            lease,
++            span,
++            top: job.top,
++            updatable: flags & 0x1 != 0,
++            build_flags: flags & !0x20,
++            geom_sig,
++            holds,
++            prev_holds,
++            prev_span,
++            build_gen,
++            range,
++            ranges,
++            compactable,
++            own_compact_tracked,
++            compacted,
++            updated,
++            decoded_ibs: job.cached_ibs.take(),
++            struct_gen: next_struct_gen(),
++            writer: None,
++            record_id,
++            submitted: batch_submitted.clone(),
++        };
++        if planned.top {
++            planned.writer = rdna_owner::record(l.id(), m.get(&job.dest), &planned);
++        }
++        if let Some(prev_struct) = put(m, job.dest, planned) {
+             if prev_struct.submitted.load(Ordering::Acquire) && !saved_committed.contains_key(&job.dest) {
+                 saved_committed.insert(job.dest, (prev_struct, prev_refit_before_put));
+             } else {
+diff --git a/crates/larp-gpu/src/shader_cache.rs b/crates/larp-gpu/src/shader_cache.rs
+index cd89d160aa46273afd6ea8d750e75a0b72cae50d..eddb2d7d58ab6010716499347d0619c04159e409 100644
+--- a/crates/larp-gpu/src/shader_cache.rs
++++ b/crates/larp-gpu/src/shader_cache.rs
+@@ -211,6 +211,9 @@ fn host_profile() -> &'static [u8; 32] {
+         // Epoch 2 cache salt + native 16-bit inter-stage IO isolation so stale
+         // 32-bit PS blobs can never mix with 16-bit MS/PS blobs.
+         hash.update(b"crown-epoch2-stageb-v1");
++        if larp_shader::emit::rdna_wide_varyings() {
++            hash.update(b"rdna-wide-varyings-v1");
++        }
+         hash.update(&larp_shader::emit::host_float_bits().to_le_bytes());
+         hash.update(&[
+             u8::from(larp_shader::emit::mesh_f16_intrinsic_sram_enabled()),
+diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
+index c17cba254763360016d62ad4da2ec0a13eff476b..476d3539ad19ae8bf7a1f4ac8a059794b7f56444 100644
+--- a/crates/larp-shader/src/emit/by_hash.rs
++++ b/crates/larp-shader/src/emit/by_hash.rs
+@@ -1287,6 +1287,14 @@ fn w5_e2_lds_preload_applies(p: &crate::NativeProgram) -> bool {
+         && matches!(p.io, crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() > 0)
+ }
+ 
++fn feed_wide_varyings(affects: bool, f: &mut Feed) -> bool {
++    if affects {
++        f.u64(8);
++        f.u64(u64::from_le_bytes(*b"RDNAIO01"));
++    }
++    affects
++}
++
+ fn feed_translator_toggles(c: &Container, p: &crate::NativeProgram, f: &mut Feed) -> bool {
+     let mut any = false;
+     if super::mesh_f16_intrinsic_sram_enabled() && w6_mesh_f16_applies(c, p) {
+@@ -1309,6 +1317,7 @@ fn feed_translator_toggles(c: &Container, p: &crate::NativeProgram, f: &mut Feed
+         f.u64(7);
+         any = true;
+     }
++    any |= feed_wide_varyings(super::rdna_wide_varyings() && w4_mesh_fp16_io_applies(c, p), f);
+     if super::load_vectorize_align_enabled() {
+         f.u64(8);
+         f.u64(11);
+@@ -1476,6 +1485,26 @@ mod page_boundary_input;
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn rdna_io_tag_only_for_affected_signatures() {
++        let digest = |affects| {
++            let mut f = Feed(blake3::Hasher::new());
++            assert_eq!(feed_wide_varyings(affects, &mut f), affects);
++            f.0.finalize()
++        };
++        let mut row = [0u8; 40];
++        row[0] = 1;
++        row[4] = 8;
++        for (component, applies) in [(1, false), (2, false), (3, false), (4, true), (5, true), (6, true)] {
++            row[24] = component;
++            assert_eq!(sig_part_has_fp16(&row), applies);
++        }
++        row[20] = 1;
++        assert!(!sig_part_has_fp16(&row));
++        assert_eq!(digest(false), blake3::hash(&[]));
++        assert_ne!(digest(false), digest(true));
++    }
++
+     #[test]
+     fn cascades_alpha_cb_takes_lane_pairs_on_nvidia_only() {
+         assert_eq!(rule_for_host(CASCADES_ALPHA_CB, true), Some(Rule::LanePairs));
+diff --git a/crates/larp-shader/src/emit/mod.rs b/crates/larp-shader/src/emit/mod.rs
+index 113cec73c5a65d63866f4ad02884b3133dd26d2d..fb7d4d60ff51b5cff1464ec4fc6fbf2d52f4fb21 100644
+--- a/crates/larp-shader/src/emit/mod.rs
++++ b/crates/larp-shader/src/emit/mod.rs
+@@ -1970,7 +1970,7 @@ fn emit_program(
+     };
+     let pixel = native.stage == HwStage::Ps;
+     let feeds_pixel = matches!(native.stage, HwStage::Vs | HwStage::Ms);
+-    let fp16_io = mesh_f16_intrinsic_sram_enabled() || mesh_fp16_io_enabled();
++    let fp16_io = native_stage_io();
+     let mut inputs = sig(FourCC::ISG1, pixel && fp16_io)?;
+     let mut outputs = sig(FourCC::OSG1, feeds_pixel && fp16_io)?;
+     // Interpolation as the console container's PSV0 declares it, falling back
+@@ -2215,6 +2215,26 @@ pub fn mesh_f16_intrinsic_sram_enabled() -> bool {
+     })
+ }
+ 
++// Keep W6 arithmetic and conversion optimizations independent of the
++// VS/MS to PS interface. Both ends must use the same width, including
++// primitive attributes. This changes no compute or render target formats.
++fn wide_stage_io(amd: bool, requested: bool, w6: bool, w4: bool) -> bool {
++    amd && requested && (w6 || w4)
++}
++
++/// Effective Radeon graphics interface workaround for the active adapter.
++pub fn rdna_wide_varyings() -> bool {
++    static REQUEST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let requested = *REQUEST.get_or_init(|| {
++        std::env::var_os("JJAM_RDNA_WIDE_VARYINGS").is_some_and(|v| v == "1")
++    });
++    wide_stage_io(host_is_amd(), requested, mesh_f16_intrinsic_sram_enabled(), mesh_fp16_io_enabled())
++}
++
++fn native_stage_io() -> bool {
++    (mesh_f16_intrinsic_sram_enabled() || mesh_fp16_io_enabled()) && !rdna_wide_varyings()
++}
++
+ /// Runs `f` with [`mesh_f16_intrinsic_sram_enabled`] temporarily set to `on` on this thread.
+ pub fn with_mesh_f16_intrinsic_sram<R>(on: bool, f: impl FnOnce() -> R) -> R {
+     with_opt_override(&MESH_F16_INTRINSIC_SRAM_OVERRIDE, on, f)
+@@ -2641,7 +2661,7 @@ pub fn with_w32_cbv_remat<R>(on: bool, f: impl FnOnce() -> R) -> R {
+ /// The rows of an already-emitted host `ISG1`/`OSG1` part, preserving any
+ /// native 16-bit component types the producer/consumer stage declared.
+ pub(super) fn host_signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
+-    signature_with(part, mesh_f16_intrinsic_sram_enabled() || mesh_fp16_io_enabled())
++    signature_with(part, native_stage_io())
+ }
+ 
+ /// The rows of an `ISG1`/`OSG1` part.
+@@ -3050,6 +3070,42 @@ mod dense_user_data_tests {
+     }
+ }
+ 
++#[cfg(test)]
++mod rdna_stage_tests {
++    use super::*;
++
++    #[test]
++    fn rdna_wide_opt_in_requires_an_amd_adapter_and_native_io() {
++        for (w6, w4) in [(true, false), (true, true), (false, true), (false, false)] {
++            assert!(!wide_stage_io(false, true, w6, w4));
++            assert!(!wide_stage_io(true, false, w6, w4));
++            assert_eq!(wide_stage_io(true, true, w6, w4), w6 || w4);
++        }
++    }
++
++    #[test]
++    fn rdna_widen_both_ends_preserving_channels_and_packed_layout() {
++        let mut row = vec![0u8; 40];
++        row[0] = 1;
++        row[4] = 8;
++        row[8 + 4] = 40;
++        row[8 + 8] = 2;
++        row[8 + 20] = 5;
++        row[8 + 24] = 0b0110;
++        row.extend_from_slice(b"TEST\0");
++        for (raw, exact, compat) in [(4, 3, 5), (5, 2, 4), (6, 8, 9), (3, 9, 9)] {
++            row[8 + 16] = raw;
++            for (native, comp) in [(true, exact), (false, compat)] {
++                let sig = signature_with(&row, native).unwrap();
++                assert_eq!(sig.len(), 1);
++                let v = &sig[0];
++                assert_eq!((v.row, v.col, v.cols, v.index), (Some(5), 1, 2, 2));
++                assert_eq!((v.comp, v.half), (comp, raw != 3));
++            }
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod w4_tests {
+     #[test]

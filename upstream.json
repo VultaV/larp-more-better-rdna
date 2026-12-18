@@ -1,0 +1,56 @@
+{
+  "repository": "https://github.com/larp-more-better/larp-more-better",
+  "tag": "v0.7.0-experimental",
+  "base": "862f596cfdfa64e048322106a8caba3ae2083d05",
+  "baseTree": "693b2f17ba27d39ee86eeb916d29d540b3c4ea3e",
+  "source": "648f439632f8837610f080dea4f101524f9d19bd",
+  "tree": "2b2b63ac6ee23f4d7cc1e61a181d4a321c86f9e1",
+  "patch": "fc42be8354a5f246757dbb67bb648c953f6ff5e378bc6be94c8f484a334f7e5d",
+  "files": [
+    {
+      "path": "RDNA.md",
+      "kind": "add",
+      "sha256": "68c82ad8dab758ecc7cd95e0fe7346890df5cdf4e09aad5b71a0b60439a318ec"
+    },
+    {
+      "path": "apps/larp/src/nvprofile.rs",
+      "kind": "patch",
+      "sha256": "e2b06ddb0b30fe8529379f33208bb040577e7800fa776fe16cf3de63875b8a5f"
+    },
+    {
+      "path": "crates/larp-gpu/src/host.rs",
+      "kind": "patch",
+      "sha256": "d1b3e30d2a14eb0b16897e94af9f5ab690ae3aaf542372d68445b81a6855cd27"
+    },
+    {
+      "path": "crates/larp-gpu/src/lib.rs",
+      "kind": "patch",
+      "sha256": "175addcc82c404a84bb977ca3b7b9fbb910314ac730993ce4df1108d62a0e0b6"
+    },
+    {
+      "path": "crates/larp-gpu/src/rt.rs",
+      "kind": "patch",
+      "sha256": "5aea263a4f690dc474ab28effee0c8a32a1d66cff5db1cc9d766297f479d0095"
+    },
+    {
+      "path": "crates/larp-gpu/src/rt/rdna_owner.rs",
+      "kind": "add",
+      "sha256": "32def76d2eb65ca094b457f2fedd6c78d3da3855e768ff9aefdc261c41d97fa9"
+    },
+    {
+      "path": "crates/larp-gpu/src/shader_cache.rs",
+      "kind": "patch",
+      "sha256": "3fa03e68163905ab3932519e96dddf518a6e3063e5a02dbcbffd8ad6410f6f46"
+    },
+    {
+      "path": "crates/larp-shader/src/emit/by_hash.rs",
+      "kind": "patch",
+      "sha256": "88abe65c836a63230a4267cb318ba81658a09731a7e862450e4534df7fe0f821"
+    },
+    {
+      "path": "crates/larp-shader/src/emit/mod.rs",
+      "kind": "patch",
+      "sha256": "91641100e844cfc5aee76d23f638f6b4fac714103f7eb0c324cd3665a53dc782"
+    }
+  ]
+}
