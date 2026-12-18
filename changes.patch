@@ -739,6 +739,28 @@ index 20eb05be363cb19fc18a91b53febc60fc093d0b1..d5bef6e0bcc30b1eafa00741f40fb1aa
      HleModule {
          name: "lifecycle",
          dlls: &[
+diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
+index 392cf658364a690f2710bd7d4d37a5530e6ea3f5..1210fedd04146cb535a80884e6e4b1ce1f853670 100644
+--- a/crates/larp-hle/src/settings.rs
++++ b/crates/larp-hle/src/settings.rs
+@@ -18,6 +18,7 @@
+ //! boundary before it makes the renderer's resources again
+ //! (`larp_game::settings::When::Reset`).
+ 
++mod console_reference;
+ mod extra;
+ mod file;
+ pub mod lmb_config;
+@@ -1527,6 +1528,9 @@ pub fn load(path: PathBuf) {
+             format!("; seeded by the environment: {}", seeds.join(", "))
+         }
+     );
++    // The preceding log describes the original file. Keep the session's
++    // optional title-only reference and its first effective apply separate.
++    console_reference::startup(&mut opts);
+     for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
+         if let Some(value) = o.written() {
+             let (width, height) = size_of(value);
 diff --git a/crates/larp-shader/src/emit/by_hash.rs b/crates/larp-shader/src/emit/by_hash.rs
 index c17cba254763360016d62ad4da2ec0a13eff476b..476d3539ad19ae8bf7a1f4ac8a059794b7f56444 100644
 --- a/crates/larp-shader/src/emit/by_hash.rs

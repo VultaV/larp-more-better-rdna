@@ -3,9 +3,9 @@
   "tag": "v0.7.0-experimental",
   "base": "862f596cfdfa64e048322106a8caba3ae2083d05",
   "baseTree": "693b2f17ba27d39ee86eeb916d29d540b3c4ea3e",
-  "source": "ec998d84324ad5d696797231687367dae450aa91",
-  "tree": "d55cbc4a88cf0f306d025d8bdb5164aabe6d9d99",
-  "patch": "0d5c9248ec7fcb3ec1c1b83cd8112cec297745c9a3f61d002777755277d56843",
+  "source": "f45aa8cdf242bb51706836f7d5ee1d2ea493eb7e",
+  "tree": "9ec2eb0f201e9a48902d21159204f836bec50f04",
+  "patch": "7f7c61a8627f1d7216141598e4f1b2013b8a4b545ed446568e4bbd5ac3fa6131",
   "files": [
     {
       "path": "RDNA.md",
@@ -91,6 +91,16 @@
       "path": "crates/larp-hle/src/modules/lifecycle.rs",
       "kind": "patch",
       "sha256": "8982bba62322a2d164866302e558ecf0d51f7867aa630d04b146c4754700345f"
+    },
+    {
+      "path": "crates/larp-hle/src/settings.rs",
+      "kind": "patch",
+      "sha256": "eb70673c7d7ffc3811cd0dba7702d89b3bfe6f9662a8fb83cb97945b5eeb6be9"
+    },
+    {
+      "path": "crates/larp-hle/src/settings/console_reference.rs",
+      "kind": "add",
+      "sha256": "0e4ecec3f7b9aabda585ac4624033b55cbc664363bf2a1a4b5e79d25ac85b88a"
     },
     {
       "path": "crates/larp-shader/src/emit/by_hash.rs",
