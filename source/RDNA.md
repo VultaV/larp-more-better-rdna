@@ -18,3 +18,9 @@ Leave both switches unset to retain upstream TLAS and shader behavior. Keep the 
 Adapt the previously tested local QA components from the 0.6.3 development line (98cf286, 59ded47, a448105, 8634b0a and 2b319a0). The explicit player gate is limited to the existing scripted input, manual frame captures, optional per-present observations and clean primary-window close. No automated driving, material replacements or live RT setting changes are part of this trial.
 
 The optional `JJAM_RDNA_DISPLAY` probe records the HRESULTs and raw swap-chain counters. It makes no request to generate a frame. A returned count, a render timestamp and a submitted Present call describe different stages. A successful start requires a recognized adapter, an interactive menu, a visible outdoor scene and continued rendering. It establishes no frame-rate result.
+
+## Trial 273 · Inspect surfaces on foot
+
+The opt-in local QA pad adapts camera and walking inputs from the earlier Jjamppong branch (c9dc126 and the first-poll fix in 4b04810, GPL-3.0-or-later). Leave `JJAM_RDNA_OBSERVE` unset for normal operation. The development profile sets it to 1 alongside the one-shot PLAYER gate, an adjacent title trace and a private script. After menu confirmation it can take a single stick cue at a time. It cannot send buttons, enter a car or operate other windows. No renderer, shader, material, driver or quality setting is changed.
+
+An observation requires a fresh PID, ordinal, frame and a foreground world with neutral physical inputs. A forward step is limited to six seconds, other movement to 1.5 seconds and turning to 1.2 seconds. Uncertain render intervals withhold the cue or end it early and report a partial result. They never extend the step or queue a retry. Loss of focus or input contention during a cue, stalled polling and the stop file cancel the pad. Keep the actual scene check and release receipt with each observation. No benchmark data is collected by the pad.

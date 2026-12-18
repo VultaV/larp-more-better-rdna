@@ -139,6 +139,24 @@ fn start(path: &Path) -> io::Result<Trace> {
 
 static TRACE: OnceLock<Option<Trace>> = OnceLock::new();
 
+// Only the opt-in observer reads this token. A valid title interval is a
+// prerequisite for a cue, never proof of the current scene or display rate.
+static QA_FRAME: AtomicU64 = AtomicU64::new(0);
+
+fn qa_word(row: &Sample) -> u64 {
+    let world = row.draws >= 500
+        && row.sr.count == 1
+        && row.sr.render == [2560, 1440]
+        && row.sr.output == [3840, 2160]
+        && row.fg == [0; 7];
+    ((row.seq + 1) << 1) | u64::from(world)
+}
+
+pub fn rdna_qa_frame() -> Option<u64> {
+    let word = QA_FRAME.load(Relaxed);
+    (word & 1 == 1).then(|| (word >> 1) - 1)
+}
+
 fn trace() -> Option<&'static Trace> {
     TRACE
         .get_or_init(|| {
@@ -191,6 +209,7 @@ pub(super) fn present(qpc: u64, us: u32, draws: u64, pso: u64) {
         ..t.pending.take()
     };
     // Never wait for file I/O here. Gaps in the sequence invalidate a window.
+    QA_FRAME.store(qa_word(&row), Relaxed);
     let _ = t.tx.try_send(row);
     crate::rdna_sr::meter(qpc);
 }
@@ -198,6 +217,35 @@ pub(super) fn present(qpc: u64, us: u32, draws: u64, pso: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rdna_qa_pad_requires_traced_world_and_unique_upscaler() {
+        let mut row = Sample {
+            seq: 3890,
+            draws: 1500,
+            sr: Upscale { count: 1, render: [2560, 1440], output: [3840, 2160] },
+            ..Sample::default()
+        };
+        assert_eq!(qa_word(&row), 3891 * 2 + 1);
+        for slot in 0..row.fg.len() {
+            row.fg[slot] = 1;
+            assert_eq!(qa_word(&row) & 1, 0);
+            row.fg[slot] = 0;
+        }
+        for n in [0, 2] {
+            row.sr.count = n;
+            assert_eq!(qa_word(&row) & 1, 0);
+        }
+        row.sr.count = 1;
+        row.draws = 11;
+        assert_eq!(qa_word(&row) & 1, 0);
+        row.draws = 3100;
+        row.sr.output = [1920, 1080];
+        assert_eq!(qa_word(&row) & 1, 0);
+        row.sr.output = [3840, 2160];
+        row.sr.render = [1920, 1080];
+        assert_eq!(qa_word(&row) & 1, 0);
+    }
 
     #[test]
     fn isolates_direct_and_indirect_and_clears_each_window() {
