@@ -15,10 +15,11 @@ use windows::Win32::{
     Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
 };
 
-pub const ENGINE: &str = "81e1e848cfb5079460e10277ea73a20b7c7a27171f440498eb3eef5339aaf967";
+pub const ENGINE: &str = "84dcaafe974e34bc8ff7f03d128dfe7b5232e3af7096e9e44f51070318c6a23a";
 const INI: &str = "2fb78483e35d2dc0b91df89cb49c48fdc2153be0a333220aeaee8d4e10b6cf43";
 // Three motion/depth flags normalized by the installed provider after trial 274.
 const NORMALIZED_INI: &str = "7d37a9eac3869d5aa00e059c51074b090af2dd1a8739377135210e9597a7c07e";
+const FSR_INI: &str = "281efabd167f70b9d1bbe7873ecc3455498b54ddb6f2ccc0ef0c1a749275efaf";
 const SETTINGS: &str = "323872c0d18e02dc53d53405654b9f1483a50716232f1175192c999c5695bc24";
 const INVENTORY: &str = "5150019b33ba48cf06930aa1a1bc2293185739396186c7bd505ff13b2a527ba0";
 pub const COUNT: usize = 791;
@@ -34,12 +35,38 @@ const OUTPUTS: &[&str] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Verify,
+    VerifyFsr,
     Desktop,
 }
 impl Mode {
+    pub fn is_qa(self) -> bool {
+        self != Self::Desktop
+    }
+    pub fn bin(self, root: &Path) -> PathBuf {
+        root.join(if self == Self::VerifyFsr {
+            "bin-fsr"
+        } else {
+            "bin"
+        })
+    }
+    pub fn provider(self) -> &'static str {
+        if self == Self::VerifyFsr {
+            "FSR FG 2×"
+        } else {
+            "XeFG 2×"
+        }
+    }
+    fn valid_ini(self, hash: &str) -> bool {
+        match self {
+            Self::VerifyFsr => hash == FSR_INI,
+            Self::Verify => hash == INI,
+            Self::Desktop => hash == INI || hash == NORMALIZED_INI,
+        }
+    }
     pub fn data_root(self, root: &Path) -> PathBuf {
         match self {
-            Self::Verify => root.to_owned(),
+            Self::Verify => root.join("qa-xe"),
+            Self::VerifyFsr => root.join("qa-fsr"),
             Self::Desktop => root.join("desktop"),
         }
     }
@@ -142,10 +169,7 @@ fn verify_modules(bin: &Path, list: &str, mode: Mode) -> Result<()> {
     let ini = bin.join("OptiScaler.ini");
     ensure!(files.remove(&ini), "Provider settings missing");
     let hash = sha256(&ini)?;
-    ensure!(
-        hash == INI || (mode == Mode::Desktop && hash == NORMALIZED_INI),
-        "Provider settings changed"
-    );
+    ensure!(mode.valid_ini(&hash), "Provider settings changed");
     for line in list.lines() {
         let (sum, rel) = inventory_line(line)?;
         let p = bin.join(rel);
@@ -225,7 +249,7 @@ pub fn check(root: &Path, mode: Mode) -> Result<Validated> {
     } else {
         check_absent(&bindings)?;
     }
-    if mode == Mode::Verify {
+    if mode.is_qa() {
         for name in [
             "started.json",
             "exit.json",
@@ -248,7 +272,7 @@ pub fn check(root: &Path, mode: Mode) -> Result<Validated> {
             "Unexpected QA script"
         );
     }
-    verify_modules(&root.join("bin"), list, mode)?;
+    verify_modules(&mode.bin(root), list, mode)?;
     let adapter = crate::launch::adapter()?;
     Ok(Validated { title, adapter })
 }
@@ -281,7 +305,13 @@ mod tests {
     #[test]
     fn separated_directories() {
         let root = Path::new(r"D:\isolated");
-        assert_eq!(Mode::Verify.data_root(root), root);
+        assert_eq!(Mode::Verify.data_root(root), root.join("qa-xe"));
+        assert_eq!(Mode::VerifyFsr.data_root(root), root.join("qa-fsr"));
+        assert_ne!(Mode::Verify.bin(root), Mode::VerifyFsr.bin(root));
+        assert!(Mode::VerifyFsr.valid_ini(FSR_INI));
+        assert!(!Mode::VerifyFsr.valid_ini(INI));
+        assert!(!Mode::Verify.valid_ini(FSR_INI));
+        assert!(!Mode::Desktop.valid_ini(FSR_INI));
         assert_eq!(Mode::Desktop.data_root(root), root.join("desktop"));
     }
     #[test]

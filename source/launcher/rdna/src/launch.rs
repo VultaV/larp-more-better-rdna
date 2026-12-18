@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Local RDNA handoff. Derived from LMB launch.rs, using a fresh environment
 //! and the isolated 274 layout. No launch overrides or parent LARP variables.
+use crate::preset::Preset;
 use crate::profile::{self, ENGINE, Mode};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -141,9 +142,10 @@ fn command(
     root: &Path,
     title: &Path,
     mode: Mode,
+    preset: Preset,
     host: impl Iterator<Item = (OsString, OsString)>,
 ) -> Result<Command> {
-    let bin = root.join("bin");
+    let bin = mode.bin(root);
     let work = mode.data_root(root);
     let mut c = Command::new(bin.join("Jjamppong.exe"));
     c.current_dir(&bin)
@@ -184,7 +186,17 @@ fn command(
     }
     c.env("LARP_FSR_PATH", bin.join("fsr"))
         .env("LARP_XESS_PATH", bin.join("OptiScaler"));
-    if mode == Mode::Verify {
+    ensure!(
+        !mode.is_qa() || preset == Preset::X,
+        "QA requires the Series X / PS5 reference"
+    );
+    if let Some(key) = preset.key() {
+        c.env("JJAM_RDNA_CONSOLE_REFERENCE", key);
+    }
+    if mode.is_qa() {
+        c.env("JJAM_RDNA_OBSERVE", "1")
+            .env("JJAM_RDNA_POSE", "1")
+            .env("JJAM_RDNA_ROAD", "1");
         for (k, sub) in [
             ("LARP_INPUT_SCRIPT", "player.txt"),
             ("LARP_PGO_STOP_FILE", "finish.request"),
@@ -202,7 +214,7 @@ fn command(
     Ok(c)
 }
 
-fn record(c: &Command, root: &Path, adapter: &str) -> Result<String> {
+fn record(c: &Command, root: &Path, mode: Mode, adapter: &str) -> Result<String> {
     let mut report = format!(
         "parent\t{}\nengine\t{ENGINE}\nadapter\t{adapter}\nexe\t{}\ncwd\t{}\n",
         std::process::id(),
@@ -211,7 +223,7 @@ fn record(c: &Command, root: &Path, adapter: &str) -> Result<String> {
             .context("Missing engine root")?
             .display()
     );
-    ensure!(c.get_program() == root.join("bin").join("Jjamppong.exe").as_os_str());
+    ensure!(c.get_program() == mode.bin(root).join("Jjamppong.exe").as_os_str());
     for (k, v) in c.get_envs() {
         let key = k.to_string_lossy();
         if key.starts_with("LARP_")
@@ -226,15 +238,15 @@ fn record(c: &Command, root: &Path, adapter: &str) -> Result<String> {
     Ok(report)
 }
 
-pub fn play(root: &Path, mode: Mode, renderer: &str) -> Result<()> {
+pub fn play(root: &Path, (mode, preset): (Mode, Preset), renderer: &str) -> Result<()> {
     ensure_idle()?;
     let verified = profile::check(root, mode)?;
     let work = mode.data_root(root);
-    let mut c = command(root, &verified.title, mode, env::vars_os())?;
-    let mut info = record(&c, root, &verified.adapter)?;
+    let mut c = command(root, &verified.title, mode, preset, env::vars_os())?;
+    let mut info = record(&c, root, mode, &verified.adapter)?;
     let renderer = renderer.replace(['\t', '\n', '\r'], " ");
     info.push_str(&format!("ui\t{renderer}\nmode\t{mode:?}\naction\tPlay\n"));
-    let label = if mode == Mode::Verify {
+    let label = if mode.is_qa() {
         String::new()
     } else {
         format!(
@@ -265,17 +277,30 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
     fn sample(mode: Mode) -> Command {
+        sample_preset(
+            mode,
+            if mode.is_qa() {
+                Preset::X
+            } else {
+                Preset::Baseline
+            },
+        )
+        .unwrap()
+    }
+    fn sample_preset(mode: Mode, preset: Preset) -> Result<Command> {
         command(
             Path::new(r"D:\lab"),
             Path::new(r"C:\read only\input"),
             mode,
+            preset,
             [
                 ("systemroot", r"C:\Windows"),
                 ("LARP_UPSCALER", "dlss"),
                 ("LaRp_Unknown", "x"),
                 ("LMB_AUTO_UPDATE", "1"),
                 ("LARP_FRAME_GENERATION", "on"),
-                ("JJAM_RDNA_OBSERVE", "1"),
+                ("JJAM_RDNA_OBSERVE", "3"),
+                ("JJAM_RDNA_CONSOLE_REFERENCE", "ps5-pro"),
                 ("AMDNR_PATH", "outside"),
                 ("OPTISCALER_CONFIG", "old"),
                 ("Path", "other"),
@@ -283,12 +308,40 @@ mod tests {
             .into_iter()
             .map(|(k, v)| (k.into(), v.into())),
         )
-        .unwrap()
     }
     fn val<'a>(cmd: &'a Command, key: &str) -> Option<&'a OsStr> {
         cmd.get_envs()
             .find(|(k, _)| *k == OsStr::new(key))
             .and_then(|(_, v)| v)
+    }
+    #[test]
+    fn graphics_preserves_sku_output_and_external_provider() {
+        let baseline = sample(Mode::Desktop);
+        for preset in crate::preset::PRESETS {
+            let c = sample_preset(Mode::Desktop, preset).unwrap();
+            assert_eq!(c.get_program(), baseline.get_program());
+            assert!(c.get_args().eq(baseline.get_args()));
+            assert_eq!(
+                val(&c, "JJAM_RDNA_CONSOLE_REFERENCE"),
+                preset.key().map(OsStr::new)
+            );
+            assert!(
+                c.get_envs()
+                    .filter(|(k, _)| *k != OsStr::new("JJAM_RDNA_CONSOLE_REFERENCE"))
+                    .eq(baseline.get_envs())
+            );
+        }
+        for mode in [Mode::Verify, Mode::VerifyFsr] {
+            assert!(sample_preset(mode, Preset::Pro).is_err());
+            let c = sample(mode);
+            assert_eq!(
+                val(&c, "JJAM_RDNA_CONSOLE_REFERENCE"),
+                Some(OsStr::new("x-ps5"))
+            );
+            assert_eq!(val(&c, "LARP_FRAME_GENERATION"), Some(OsStr::new("off")));
+            assert_eq!(val(&c, "LARP_XESS_FG"), Some(OsStr::new("0")));
+            assert_eq!(val(&c, "LARP_RT"), Some(OsStr::new("hardware")));
+        }
     }
     #[test]
     fn no_duplicate_game() {
@@ -305,12 +358,12 @@ mod tests {
             "LMB_AUTO_UPDATE",
             "LARP_UNKNOWN",
             "AMDNR_PATH",
-            "JJAM_RDNA_OBSERVE",
             "OPTISCALER_CONFIG",
         ] {
             assert!(val(&c, k).is_none());
         }
         for (k, v) in [
+            ("JJAM_RDNA_OBSERVE", "1"),
             ("LARP_FRAME_GENERATION", "off"),
             ("LARP_XESS_FG", "0"),
             ("LARP_UPSCALER", "fsr"),
@@ -320,7 +373,7 @@ mod tests {
         ] {
             assert_eq!(val(&c, k), Some(OsStr::new(v)));
         }
-        let audit = record(&c, Path::new(r"D:\lab"), "AMD").unwrap();
+        let audit = record(&c, Path::new(r"D:\lab"), Mode::Verify, "AMD").unwrap();
         assert!(!audit.contains("read only"));
         assert!(audit.contains("LARP_FRAME_GENERATION\toff\n"));
     }
@@ -332,6 +385,10 @@ mod tests {
             "LARP_INPUT_SCRIPT_ANCHOR",
             "LARP_PGO_STOP_FILE",
             "JJAM_RDNA_TRACE",
+            "JJAM_RDNA_OBSERVE",
+            "JJAM_RDNA_ROAD",
+            "JJAM_RDNA_POSE",
+            "JJAM_RDNA_CONSOLE_REFERENCE",
             "JJAM_RDNA_FULLRES",
             "LARP_CAPTURE",
         ] {

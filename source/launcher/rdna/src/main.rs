@@ -9,6 +9,7 @@ use windows::{
 };
 mod gui;
 mod launch;
+mod preset;
 mod profile;
 #[path = "../../apps/larp-launcher/src/window.rs"]
 mod window;
@@ -19,6 +20,7 @@ enum Entry {
     Check,
     Smoke,
     Verify,
+    VerifyFsr,
 }
 fn entry(args: &[String]) -> Result<Entry> {
     Ok(match args {
@@ -26,16 +28,21 @@ fn entry(args: &[String]) -> Result<Entry> {
         [arg] if arg == "--check" => Entry::Check,
         [arg] if arg == "--ui-smoke" => Entry::Smoke,
         [arg] if arg == "--qa-play" => Entry::Verify,
+        [arg] if arg == "--qa-fsr" => Entry::VerifyFsr,
         _ => bail!("Use the local desktop or a single supported QA switch"),
     })
 }
 fn execute(root: &Path, task: Entry) -> Result<()> {
     match task {
-        Entry::Desktop | Entry::Verify => window::run(root),
+        Entry::Desktop | Entry::Verify | Entry::VerifyFsr => window::run(root),
         Entry::Smoke => gui::smoke(root),
         Entry::Check => {
             launch::ensure_idle()?;
-            for mode in [profile::Mode::Verify, profile::Mode::Desktop] {
+            for mode in [
+                profile::Mode::Verify,
+                profile::Mode::VerifyFsr,
+                profile::Mode::Desktop,
+            ] {
                 let ready = profile::check(root, mode)?;
                 ensure!(ready.adapter.contains("RX 9070 XT"));
             }

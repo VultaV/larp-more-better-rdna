@@ -4,6 +4,13 @@
 
 The project grew out of Jjamppong. The existing executable names, configuration keys and save paths stay compatible with those local builds.
 
+## What changed
+
+* The startup path handles Radeon-only systems while retaining the upstream path for mixed adapters. Optional ray tracing ownership checks and wide shader attributes have separate switches.
+* The native [desktop launcher](source/launcher/rdna/README.md) keeps the tested AMD profile separate from upstream defaults. Its local profile requires an independently prepared environment.
+* **Baseline 274** remains selected at startup. **Console reference** offers Series S, Series X / PS5 and PS5 Pro as approximate graphics profiles. These options leave resolution, upscaling, neural rendering and frame generation alone.
+* Camera and timing diagnostics are opt-in. The project reports base render cadence and presentation calls separately. A configured interpolation multiplier alone cannot establish the displayed frame rate.
+
 ## Source layout
 
 The `rdna` branch contains a source overlay. The [new files](source/) and [changes to existing files](changes.patch) are separate so that published commits contain only the RDNA work and its notices. [Development notes](source/RDNA.md) describe the changes and their limitations. Relative links inside the overlay resolve in the reconstructed tree. Each [source manifest](upstream.json) identifies the upstream commit, the corresponding local revision, its full Git tree and the SHA-256 of every changed file. Local revision IDs identify the test build and can differ from this branch’s commit IDs.

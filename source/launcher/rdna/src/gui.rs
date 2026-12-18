@@ -4,6 +4,7 @@
 // D3D12 renderer and software fallback. Do not initialize the stock store.
 use crate::{
     launch,
+    preset::{PRESETS, Preset},
     profile::{self, Mode},
     window::Surface,
 };
@@ -55,6 +56,7 @@ const PLAY: u32 = 1;
 const HOME: u32 = 20;
 const GRAPHICS: u32 = 21;
 const PROFILE: u32 = 22;
+const GRAPHICS_ORDER: [u32; 8] = [HOME, GRAPHICS, PROFILE, 30, 31, 32, 33, PLAY];
 const ORDER: [u32; 4] = [HOME, GRAPHICS, PROFILE, PLAY];
 const WHITE: Rgba = Rgba::hex(0xfffaff);
 const SUB: Rgba = Rgba::hex(0xc9c6dc);
@@ -103,6 +105,7 @@ pub struct AppState {
     page: Page,
     status: Status,
     mode: Mode,
+    preset: Preset,
     pending: Option<JoinHandle<Result<String>>>,
     requested: bool,
     notice: Option<String>,
@@ -127,16 +130,21 @@ impl AppState {
             page: Page::Home,
             status,
             mode,
+            preset: if mode.is_qa() {
+                Preset::X
+            } else {
+                Preset::Baseline
+            },
             pending: None,
             requested: false,
             notice: None,
         }
     }
     pub fn open(root: &Path) -> Result<Self> {
-        let mode = if std::env::args().nth(1).as_deref() == Some("--qa-play") {
-            Mode::Verify
-        } else {
-            Mode::Desktop
+        let mode = match std::env::args().nth(1).as_deref() {
+            Some("--qa-play") => Mode::Verify,
+            Some("--qa-fsr") => Mode::VerifyFsr,
+            _ => Mode::Desktop,
         };
         let mut app = Self::new(mode, Status::Checking);
         let path = root.to_owned();
@@ -172,7 +180,7 @@ impl AppState {
         Ok(Action::None)
     }
     pub fn qa_ready(&self) -> bool {
-        self.mode == Mode::Verify
+        self.mode.is_qa()
             && !self.busy()
             && self.seq > 0
             && self.hits.stamp() == self.packet.stamp()
@@ -197,14 +205,14 @@ impl AppState {
             }
         }
     }
-    pub fn play_request(&self) -> Result<Option<Mode>> {
-        if self.mode == Mode::Verify && !self.requested {
+    pub fn play_request(&self) -> Result<Option<(Mode, Preset)>> {
+        if self.mode.is_qa() && !self.requested {
             if let Status::Blocked(s) = &self.status {
                 bail!("{s}");
             }
             bail!("QA launch cancelled before handoff")
         }
-        Ok(self.requested.then_some(self.mode))
+        Ok(self.requested.then_some((self.mode, self.preset)))
     }
     pub fn toast(&mut self, s: String, _: Option<String>) {
         self.notice = Some(s)
@@ -252,10 +260,13 @@ impl AppState {
     fn activate(&mut self, id: u32) -> Action {
         match id {
             PLAY if matches!(self.status, Status::Ready(_)) => return Action::Play,
-            PLAY if self.mode == Mode::Verify && !self.busy() => return Action::Quit,
+            PLAY if self.mode.is_qa() && !self.busy() => return Action::Quit,
             HOME => self.page = Page::Home,
             GRAPHICS => self.page = Page::Graphics,
             PROFILE => self.page = Page::Profile,
+            30..=33 if self.page == Page::Graphics && !self.mode.is_qa() => {
+                self.preset = PRESETS[(id - 30) as usize]
+            }
             _ => {}
         }
         Action::None
@@ -314,9 +325,19 @@ impl AppState {
             27 => Action::Quit,
             13 => self.activate(self.focus),
             9 | 37..=40 => {
-                let idx = ORDER.iter().position(|n| *n == self.focus).unwrap_or(0);
-                self.focus =
-                    ORDER[(idx + if key == 37 || key == 38 { 3 } else { 1 }) % ORDER.len()];
+                let order: &[u32] = if self.page == Page::Graphics && !self.mode.is_qa() {
+                    &GRAPHICS_ORDER
+                } else {
+                    &ORDER
+                };
+                let idx = order.iter().position(|n| *n == self.focus).unwrap_or(0);
+                self.focus = order[(idx
+                    + if key == 37 || key == 38 {
+                        order.len() - 1
+                    } else {
+                        1
+                    })
+                    % order.len()];
                 Action::None
             }
             _ => Action::None,
@@ -372,8 +393,9 @@ impl AppState {
         }
     }
     fn group(&self, p: &mut Painter, x: f32, y: f32, heading: &str, rows: &[(&str, &str)]) {
-        p.rect(Rect::new(x, y, 570., 428.), PANEL, 20.);
-        p.border(Rect::new(x, y, 570., 428.), LINE, 1., 20., None);
+        let height = 104. + 54. * rows.len() as f32;
+        p.rect(Rect::new(x, y, 570., height), PANEL, 20.);
+        p.border(Rect::new(x, y, 570., height), LINE, 1., 20., None);
         label(p, heading, x + 28., y + 52., 25., WHITE);
         for (i, (name, val)) in rows.iter().enumerate() {
             let top = y + 78. + 54. * i as f32;
@@ -403,7 +425,14 @@ impl AppState {
                     BASE.with_alpha(251),
                     24.,
                 );
-                label(p, "SERIES X    /    RADEON", x + 86., y + 224., 18., CYAN);
+                label(
+                    p,
+                    &format!("{}    /    RADEON", self.preset.name().to_uppercase()),
+                    x + 86.,
+                    y + 224.,
+                    18.,
+                    CYAN,
+                );
                 label(p, "Jjamppong", x + 82., y + 316., 67., WHITE);
                 label(p, "RDNA", x + 83., y + 380., 50., AMBER);
                 label(
@@ -416,7 +445,7 @@ impl AppState {
                 );
                 label(
                     p,
-                    "Mochi 1 pass    ·    XeFG 2×",
+                    &format!("Mochi 1 pass    ·    {}", self.mode.provider()),
                     x + 86.,
                     y + 492.,
                     19.,
@@ -424,34 +453,48 @@ impl AppState {
                 );
             }
             Page::Graphics => {
+                label(p, "Graphics preset", x + 48., y + 136., 24., WHITE);
+                p.text_right(
+                    "Console reference    /    Unofficial    ·    Applies at launch",
+                    x + 1232.,
+                    y + 134.,
+                    ty(17.),
+                    SUB,
+                    false,
+                );
+                for (i, preset) in PRESETS.into_iter().enumerate() {
+                    self.button(
+                        p,
+                        30 + i as u32,
+                        Rect::new(x + 48. + i as f32 * 300., y + 158., 284., 52.),
+                        preset.name(),
+                        self.preset == preset,
+                    );
+                }
                 self.group(
                     p,
                     x + 48.,
-                    y + 132.,
-                    "Display & reconstruction",
-                    &[
-                        ("Output", "3840 × 2160  /  SDR"),
-                        ("Internal", "2560 × 1440"),
-                        ("Upscaler", "FSR 4.1.2 Quality"),
-                        ("Sharpening", "0"),
-                        ("Frame cap", "60 fps"),
-                        ("Window mode", "Borderless"),
-                    ],
+                    y + 234.,
+                    "Requested graphics",
+                    &self.preset.summary(),
                 );
                 self.group(
                     p,
                     x + 662.,
-                    y + 132.,
-                    "Rendering profile",
+                    y + 234.,
+                    "Display & reconstruction",
                     &[
-                        ("Ray tracing", "Hardware"),
-                        ("Textures / reflections", "High"),
-                        ("GI / water", "High"),
-                        ("Neural rendering", "Mochi before SR"),
-                        ("Frame generation", "AMDNR XeFG 2×"),
-                        ("Engine FG / RR", "Off / Off"),
+                        ("Output / input", "3840 × 2160 / 2560 × 1440"),
+                        ("Upscaling / sharpening", "FSR 4.1.2 Quality / 0"),
+                        ("Neural rendering", "Mochi 1 pass before SR"),
+                        (
+                            "AMDNR / engine FG",
+                            &format!("{} / Off", self.mode.provider()),
+                        ),
                     ],
                 );
+                p.rect(Rect::new(x + 49., y + 579., 8., 8.), AMBER, 4.);
+                label(p, self.preset.note(), x + 70., y + 589., 17., WHITE);
             }
             Page::Profile => {
                 self.group(
@@ -462,11 +505,11 @@ impl AppState {
                     &[
                         ("Base", "LMB 0.7.0 experimental"),
                         ("Engine", "Jjamppong RDNA"),
-                        ("Revision", "e48980b"),
+                        ("Revision", "4002ca9"),
                         ("Target", "Radeon RX 9070 XT"),
                         (
                             "Mode",
-                            if self.mode == Mode::Verify {
+                            if self.mode.is_qa() {
                                 "Entry check"
                             } else {
                                 "Desktop"
@@ -483,7 +526,7 @@ impl AppState {
                     &[
                         ("Game source", "Read only"),
                         ("Saves", "Private copy"),
-                        ("Settings", "Fixed AMD profile"),
+                        ("Settings", self.preset.name()),
                         ("Shader cache", "Private"),
                         ("Optional downloads", "Disabled"),
                         ("License", "GPL-3.0-or-later"),
@@ -504,10 +547,10 @@ impl AppState {
             Status::Blocked(reason) => ("Play unavailable", reason.as_str(), AMBER, "Unavailable"),
             Status::Ready(device) => (
                 device.as_str(),
-                if self.mode == Mode::Verify {
-                    "Entry check    /    Isolated test copy"
+                if self.mode.is_qa() {
+                    "FG comparison    /    Isolated test copy"
                 } else {
-                    "Ready    /    Private desktop profile"
+                    "Hardware RT    ·    60 fps cap    ·    Borderless SDR    ·    RR off"
                 },
                 CYAN,
                 "Play",
@@ -579,6 +622,21 @@ pub fn smoke(root: &Path) -> Result<()> {
         writeln!(log, "{name}\t{}", surface.name())?;
         ensure!(app.hit(1060., 678.) == Some(PLAY));
     }
+    app.input(Input::Char('2'))?;
+    app.paint(OutputSpec::new(1280, 800, 1))?;
+    surface.draw(&mut app, false)?;
+    for (index, name) in ["274", "s", "x", "pro"].into_iter().enumerate() {
+        let x = 190. + 300. * index as f32;
+        app.input(Input::Down(x, 180.))?;
+        ensure!(app.input(Input::Up(x, 180.))? == Action::None && app.preset == PRESETS[index]);
+        if index > 0 {
+            app.paint(OutputSpec::new(1280, 800, 1))?;
+            let picture = surface.draw(&mut app, true)?.context("Missing reference")?;
+            let mut dst = File::create_new(root.join(format!("launcher-{name}.png")))?;
+            larp_ui::soft::encode_png(&picture, &mut dst)?;
+            writeln!(log, "{name}\t{}", surface.name())?;
+        }
+    }
     ensure!(app.input(Input::Down(1060., 678.))? == Action::None);
     ensure!(app.input(Input::Up(1060., 678.))? == Action::Play);
     ensure!(!app.requested);
@@ -635,6 +693,32 @@ mod tests {
         }
     }
     #[test]
+    fn selection_is_session_only_and_qa_is_locked() {
+        let ready = || Status::Ready("gpu".into());
+        let mut a = AppState::new(Mode::Desktop, ready());
+        a.activate(GRAPHICS);
+        a.focus = PROFILE;
+        a.input(Input::Key(9)).unwrap();
+        a.input(Input::Pad(8)).unwrap();
+        a.input(Input::Pad(4096)).unwrap();
+        assert_eq!(a.preset, Preset::S);
+        a.input(Input::Key(27)).unwrap();
+        a.activate(33);
+        let action = a.input(Input::Key(13));
+        a.handle(action);
+        assert_eq!(a.play_request().unwrap(), Some((Mode::Desktop, Preset::S)));
+        assert_eq!(
+            AppState::new(Mode::Desktop, ready()).preset,
+            Preset::Baseline
+        );
+        for mode in [Mode::Verify, Mode::VerifyFsr] {
+            let mut qa = AppState::new(mode, ready());
+            qa.activate(GRAPHICS);
+            qa.activate(33);
+            assert_eq!(qa.preset, Preset::X);
+        }
+    }
+    #[test]
     fn keyboard_and_pad_select_tabs_and_return_to_play() {
         let mut a = AppState::new(Mode::Desktop, Status::Ready("AMD".into()));
         a.input(Input::Key(9)).unwrap();
@@ -644,6 +728,9 @@ mod tests {
         assert_eq!(a.input(Input::Key(27)).unwrap(), Action::None);
         let action = a.input(Input::Pad(4096));
         assert_eq!(a.handle(action), Some(Action::Play));
-        assert_eq!(a.play_request().unwrap(), Some(Mode::Desktop));
+        assert_eq!(
+            a.play_request().unwrap(),
+            Some((Mode::Desktop, Preset::Baseline))
+        );
     }
 }
